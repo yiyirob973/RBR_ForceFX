@@ -167,15 +167,19 @@ struct Synth {
 
     void StepWater(const Config& c, const Signals& s, float dt) {
         // ---------------- WATER: which tyres are in standing water decides the splash on entry, the wading rumble and the planing.
-        // Only the ground the surface scan found counts (Water_Surface and the ids in WaterIds=), so wet tarmac is left to the road feel.
+        // Only the ground the surface scan found counts: Water_Surface and the ids in WaterIds=, or ground that is much wetter than the ground
+        // the tyre was just on (a ford). Ground that was wet from the start is left to the road feel.
         {
             Water::In wi;
-            for (int w = 0; w < 4; ++w) wi.depth[w] = c.fxWater ? Water::DepthOfId(s.mat[w]) : 0.0f;
+            for (int w = 0; w < 4; ++w) {
+                wi.depth[w] = c.fxWater ? Water::DepthOfId(s.mat[w]) : 0.0f;
+                wi.wet[w] = (c.fxWater && s.mat[w] >= 0) ? Water::WetnessOfId(s.mat[w]) : -1.0f;   // unknown ground: nothing learned, a ford stays a ford
+            }
             wi.speed = s.speed; wi.maxSpeed = c.maxSpeed; wi.airborne = s.airborne;
             if (s.evtSeq != 0) { wi.landed = s.evtSeq != waterSeenEvt; wi.landSev = s.evtSev; waterSeenEvt = s.evtSeq; }   // no telemetry reads as sequence 0: not a landing
             if (!c.fxWater) { water.Reset(); wout = Water::Out(); }   // off: forget everything, so switching it on in the middle of a ford is not a splash
             else wout = water.Update(wi, dt);
-            if (wout.entry > 0.0f) { waterEntry = wout.entry; waterEntryTyre = wout.entryTyre; waterEntryIn = wout.entryTyre >= 0 && wi.depth[wout.entryTyre] >= 0.5f; ++waterEvents; }
+            if (wout.entry > 0.0f) { waterEntry = wout.entry; waterEntryTyre = wout.entryTyre; waterEntryIn = wout.entryIn; ++waterEvents; }
         }
     }
 

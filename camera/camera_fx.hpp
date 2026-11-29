@@ -1,4 +1,4 @@
-// Camera module: head movement for the cockpit camera, and optional dirt, mud and debris on the windscreen.
+// Camera module: head movement for the cockpit camera, and optional rain, snow and mud on the windscreen.
 //
 // HOW IT FITS TOGETHER
 //   Telemetry   ForceFX hands every NGP packet to feed(); the packet is turned into filtered inputs (accelerations, yaw,
@@ -7,8 +7,7 @@
 //   Camera      Method 4 (default) rewrites the Direct3D matrices at draw time, the way openRBRVR does, so the game's own
 //               camera and wipers keep running untouched and head roll is possible. Method 2 forces a camera change every
 //               frame (used when openRBRVR is loaded or the Direct3D hooks do not come up). Method 3 is experimental.
-//   Windscreen  Dirt, mud and debris drawn on the glass from an EndScene hook (rain and snow are still there, no longer developed). Wipers move the dirt and
-//               pile it up, they never remove it. See the [Windscreen] section of the ini.
+//   Windscreen  Rain, snow and mud drawn on the glass from an EndScene hook; see the [Windscreen] section of the ini.
 //
 // HEAD MODEL (everything is tunable in the [Camera...] sections of ForceFX.ini)
 //   * Torso and neck: each translation axis is a slow, well damped torso spring plus a faster, slightly bouncy neck spring,
@@ -59,7 +58,6 @@
 #include "road/materials.hpp"
 #include "telemetry/telemetry_layout.hpp"   // where the fields are in an NGP packet: one table for the force feedback, the audio and the camera
 #include "ws_logic.hpp"
-#include "ws_debris.hpp"
 #include "ws_art.hpp"
 
 namespace ffx {
