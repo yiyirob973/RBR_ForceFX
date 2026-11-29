@@ -4,7 +4,7 @@
 //  - Drops are refractive: a copy of the frame is sampled upside down and magnified inside each drop, like a real bead of water. Moving drops
 //    become teardrops, leave a streak and swallow the drops they hit. Rain falls at a rate set by the game's own sky type and your speed.
 //  - Snow flakes stick, melt slowly into water drops, and turn thrown mud into grey slush.
-//  - Mud arrives as splatters (rough, wet, fast) and landings; wipers smear it and sweep drops away.
+//  - Mud arrives as splatters (rough, wet, fast) and landings; wipers push it along and pile it up (they never remove it, see ws_debris.hpp) and sweep water drops away.
 //  - Everything lives on the glass plane and follows the head transform, so it stays on the car.
 //  - HideGameFx suppresses the game's own wet-windscreen drawing so only these effects remain.
 struct WsVert  { float x, y, z, rhw; DWORD color; float u, v; };
@@ -106,6 +106,10 @@ void wsGridAdd(float* g, float x, float y, float rc, float amount) {
     }
 }
 float wsGridMax(const float* g) { float m = 0.f; for (int i = 0; i < kGX * kGY; ++i) m = std::max(m, g[i]); return m; }
+// Dirt on the glass is moved by the wipers and never removed (ws_debris.hpp). g_wsDirt is the film (the haze), g_wsMud the lumps; both stay inside kWsGlass.
+const wsl::Glass kWsGlass{};
+float g_wsPlowTmp[kGX * kGY];
+void wsDirtArrive(float x, float y, float rc, float peak) { wsl::fieldAddPeak(g_wsDirt, kGX, kGY, x, y, rc, peak, 1.f); }   // fresh dirt landing: a cell that is already fully dirty does not get dirtier
 
 // The game's resolved stage conditions. NGPCarMenu documents RBRMapSettingsEx at the fixed address 0x8938F8: the Good / Random / Bad weather preset
 // has already been turned into a sky type (0 crisp, 1 hazy, 2 no rain, 3 light rain, 4 heavy rain, 5 no snow, 6 light snow, 7 heavy snow, 8 light fog,

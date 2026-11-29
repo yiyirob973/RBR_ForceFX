@@ -130,7 +130,7 @@ bool wsDraw(IDirect3DDevice9* d) {
             pop = 1.f;
             if (m.age < m.dur) { const float k = m.age / m.dur, e = 1.f - (1.f - k) * (1.f - k); x = m.ox + (m.x - m.ox) * e; y = m.oy + (m.y - m.oy) * e; ang = std::atan2(-(m.x - m.ox) * W, (m.y - m.oy) * H); stretch = 1.f + 2.6f * (1.f - k); }
         } else pop = (0.5f + 0.5f * wsSmooth(0.f, 0.09f, m.age)) * (1.f + 0.10f * std::sin(3.14159f * clamp01(m.age / 0.16f)));      // flattens on impact, a little overshoot
-        const float hw = m.r * H * pop, a = op * clamp01(m.fade), sh = m.shade > 0.f ? m.shade : 1.f;
+        const float hw = m.r * H * pop, a = op * clamp01(m.fade), sh = (m.shade > 0.f ? m.shade : 1.f) * (1.f - 0.2f * clamp01((m.r - 0.02f) / 0.05f));   // a big lump (a pile) is thick and darker
         const bool dirty = m.variant == kMudSpeckle;
         DWORD col;
         const wsl::Rgb tc = wsl::tintColour(m.tint, wsMudRgb());       // the colour of what it is: mud, slush, dust, road spray or grass

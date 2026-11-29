@@ -43,7 +43,7 @@ void wsMudLand(const WsFly& f) {                                       // a clod
     WsMud m{}; m.x = f.x1; m.y = f.y1; m.r = f.r; m.rot = wsRange(0.f, 6.2832f); m.fade = 1.f; m.stretch = 1.f; m.variant = f.variant; m.tint = f.tint; m.shade = f.shade; m.dur = 0.f;
     g_wsMud.push_back(m);
     if (g_cfg.wsGround) g_wsDirtCol = wsl::mixRgb(g_wsDirtCol, wsl::tintColour(f.tint, wsMudRgb()), f.kind == 3 ? 0.04f : 0.12f);
-    if (f.kind == 3) { wsGridAdd(g_wsDirt, f.x1, f.y1, 2.2f, 0.10f); return; }
+    if (f.kind == 3) { wsDirtArrive(f.x1, f.y1, 2.2f, 0.10f); return; }
     const int n = std::min(14, 2 + (int)(f.r * 170.f));
     if (f.r > 0.014f) for (int i = 0; i < n; ++i) {
         const float a = wsRange(0.f, 6.2832f), dist = f.r * wsRange(1.5f, 3.4f);
@@ -51,7 +51,7 @@ void wsMudLand(const WsFly& f) {                                       // a clod
         s.r = f.r * wsRange(0.10f, 0.30f); s.rot = wsRange(0.f, 6.2832f); s.fade = 1.f; s.stretch = 1.f; s.shade = f.shade * wsRange(0.9f, 1.1f);
         s.variant = (wsRnd() < 0.5f) ? kMudSpray : kMudSpray2; s.tint = f.tint; s.dur = wsRange(0.05f, 0.12f); g_wsMud.push_back(s);
     }
-    wsGridAdd(g_wsDirt, f.x1, f.y1, 2.5f + f.r * 110.f, 0.35f + f.r * 12.f);        // the glass behind and around it gets hazy
+    wsDirtArrive(f.x1, f.y1, 2.5f + f.r * 110.f, 0.35f + f.r * 12.f);              // the glass behind and around it gets hazy
 }
 void wsMudThrow(float power, int tint, bool spray) {                   // a burst of clods (or fine dirty spray) heads for the glass: off your own wheels, or thrown by a car ahead
     const float sz = g_cfg.wsMudSize;
@@ -130,9 +130,10 @@ void wsBlades(WsBlade (&b)[2]) {
     for (int i = 0; i < 2; ++i)                                        // WiperSource=1 and the hunter has found the real blade: its pose replaces the ini geometry
         if (g_cfg.wsWiperSource && g_wsModelBlade[i].ok) { b[i].px = g_wsModelBlade[i].px; b[i].py = g_wsModelBlade[i].py; b[i].len = g_wsModelBlade[i].len; }
 }
+bool wsGlassDirty() { return !g_wsMud.empty() || wsGridMax(g_wsDirt) > 0.05f; }
 void wsWiperUpdate() {
     WsBlade bl[2]; wsBlades(bl);
-    const bool wet = g_wsRainEff > 0.02f || g_wsSnowEff > 0.02f;
+    const bool wet = g_wsRainEff > 0.02f || g_wsSnowEff > 0.02f || wsGlassDirty();        // emulated blades run while it rains or snows, or when there is dirt to move
     const bool active = g_cfg.wsWipers && (!g_cfg.wsWiperAuto || wet);
     float w = 0.f;
     if (active) {
@@ -186,7 +187,7 @@ void wsFilmFlow(float dt, float rain) {
 void wsWipe(float W, float H) {
     if (!g_cfg.wsWipers) return;
     WsBlade bl[2]; wsBlades(bl);
-    std::vector<WsDrop> spawn; std::vector<WsMud> smears;
+    std::vector<WsDrop> spawn; std::vector<WsMud> smears;               // smears: streaks of dirt the blades leave behind this frame
     const float life = std::max(0.5f, g_cfg.wsTrail);
     for (int bi = 0; bi < 2; ++bi) {
         // Where the rubber is now and where it was in the last frame, as two end points each. Whatever lies between those two positions was wiped,
@@ -240,21 +241,18 @@ void wsWipe(float W, float H) {
             }
         }
         for (WsTrail& t : g_wsTrails) { float tx, ty; if (swept((t.x0 + t.x1) * 0.5f * W, (t.y0 + t.y1) * 0.5f * H, t.w0 * H, tx, ty)) { t.age = life + 1.f; g_wsWiped++; } }
-        for (WsMud& m : g_wsMud) {
-            if (m.age < 0.f || m.fade <= 0.f) continue;
-            float tx, ty; if (!swept(m.x * W, m.y * H, m.r * H * m.stretch, tx, ty)) continue;
-            m.fade *= 0.55f; m.r *= 0.94f; g_wsWiped++; mass += 0.4f;                // mostly cleared, the rest is dragged along the stroke
-            if (m.variant != kMudSmear && !wsIsSprayV(m.variant) && m.r > 0.008f && m.fade > 0.15f && g_cfg.wsMudSmear) {
-                WsMud s{}; s.x = m.x; s.y = m.y; s.r = m.r * 0.9f; s.variant = kMudSmear; s.stretch = 2.6f; s.tint = m.tint; s.fade = 0.85f * m.fade; s.age = 0.f; s.shade = m.shade;
-                s.rot = std::atan2(-tx, ty); smears.push_back(s);
-            }
+        const float leaveEff = std::min(0.95f, g_cfg.wsWiperLeave * (g_wsRainEff > 0.02f ? 0.8f : 1.3f));   // a wet blade carries dirt better, a dry one smears more of it
+        // Dirt is moved, never removed. Every lump in the blade's way is pushed along with it (it rides just ahead of the rubber and stops at the edge of the
+        // glass), gives up a little behind the blade as haze and as a streak, and lumps that are pushed together run into one. See ws_debris.hpp.
+        {
+            wsl::WipeParams wp; wp.half = half; wp.leave = leaveEff; wp.smear = g_cfg.wsMudSmear != 0; wp.smearVariant = kMudSmear; wp.sprayFrom = kMudSpray;
+            g_wsWiped += wsl::wipeLumps(g_wsMud, prev, cur, W, H, wp, kWsGlass, g_wsDirt, kGX, kGY, []() { return wsRnd(); }, smears);
         }
-        const float cw = W / (float)kGX, ch = H / (float)kGY, cr = 0.75f * std::max(cw, ch);   // the haze grids: water is pushed along by the blade, dirt is mostly smeared (some stays)
+        const float cw = W / (float)kGX, ch = H / (float)kGY, cr = 0.75f * std::max(cw, ch);   // the water haze grid: water is pushed along by the blade (the dirt haze is moved by fieldPlow below)
         std::vector<float> filmAdd((size_t)kGX * kGY, 0.f);            // where the pushed water lands: added after the pass, so it is not pushed twice in one frame
         for (int j = 0; j < kGY; ++j) for (int i = 0; i < kGX; ++i) {
             float tx, ty; if (!swept(((float)i + 0.5f) * cw, ((float)j + 0.5f) * ch, cr, tx, ty)) continue;
-            float& f = g_wsFilm[j * kGX + i]; float& dt = g_wsDirt[j * kGX + i];
-            const float wetNow = std::max(f, g_wsRainEff > 0.02f ? 0.6f : 0.f);
+            float& f = g_wsFilm[j * kGX + i];
             const float resid = g_wsRainEff > 0.02f ? 0.10f + 0.16f * g_wsRainEff : 0.f;   // a real blade never leaves it bone dry in the rain: a thin film stays, and fine droplets are left along the stroke
             const float len = std::sqrt(tx * tx + ty * ty);
             if (f > 0.01f && len > 0.01f) {                            // most of the water moves the way the blade moves, not all of it and not evenly
@@ -265,10 +263,10 @@ void wsWipe(float W, float H) {
                 mass += carry * 0.05f;
                 f = std::max(f - carry, std::min(f, resid));
             }
-            dt *= 0.62f - 0.30f * clamp01(wetNow);                      // a wet blade lifts dirt, a dry one mostly smears it
             if (g_cfg.wsMicro > 0 && g_wsRainEff > 0.05f && wsRnd() < 0.06f * g_wsRainEff) wsAddMicro(((float)i + wsRange(0.f, 1.f)) / (float)kGX, ((float)j + wsRange(0.f, 1.f)) / (float)kGY, wsRange(0.0008f, 0.0022f) * g_cfg.wsDropSize, g_cfg.wsMicro);
         }
         for (int k = 0; k < kGX * kGY; ++k) if (filmAdd[(size_t)k] > 0.f) g_wsFilm[k] = std::min(1.f, g_wsFilm[k] + filmAdd[(size_t)k]);
+        wsl::fieldPlow(g_wsDirt, g_wsPlowTmp, kGX, kGY, wsl::cellWindow(kWsGlass, kGX, kGY), prev, cur, W, H, half, leaveEff);   // the dirty haze is dragged along too, it is not wiped off
         if (g_cfg.wsWiperBow) g_wsBow[bi] = std::min(1.5f, g_wsBow[bi] + mass * 0.045f);
     }
     for (const WsDrop& n : spawn) wsInsert(n, g_cfg.wsDrops);
@@ -453,7 +451,8 @@ void wsStep(float dt, float W, float H) {
     wsFilmFlow(dt, g_wsRainEff);
     {   // haze: water film runs off / evaporates slowly, rain washes dirt away a little, and a clean stretch of glass stays clean
         const float fk = std::exp(-dt * g_cfg.wsFilmDecay * (snowy ? 0.4f : 1.f)), dk = std::exp(-dt * (0.004f + 0.03f * g_wsRainEff + shed));
-        for (int i = 0; i < kGX * kGY; ++i) { g_wsFilm[i] *= fk; g_wsDirt[i] *= dk; }
+        for (int i = 0; i < kGX * kGY; ++i) g_wsFilm[i] *= fk;
+        wsl::fieldWeather(g_wsDirt, kGX * kGY, dk);                    // only the thin dirt dries and flakes off; a pile the wipers made stays
     }
     g_wsDrops.erase(std::remove_if(g_wsDrops.begin(), g_wsDrops.end(), [](const WsDrop& d) { return d.dead; }), g_wsDrops.end());
     for (const WsDrop& n : melted) wsInsert(n, g_cfg.wsDrops);
@@ -465,14 +464,25 @@ void wsStep(float dt, float W, float H) {
     if (g_wsTrails.size() > 4000) g_wsTrails.erase(g_wsTrails.begin(), g_wsTrails.begin() + (g_wsTrails.size() - 4000));
     int alive = 0, aliveSpray = 0; for (const WsMud& m : g_wsMud) if (!m.dying) { if (wsIsSprayV(m.variant)) ++aliveSpray; else ++alive; }
     const int sprayCap = g_cfg.wsMud * 3;                              // spray dots are small and numerous: their own, larger cap
-    for (size_t i = 0; i < g_wsMud.size() && (alive > g_cfg.wsMud || aliveSpray > sprayCap); ++i) {   // over a cap: the oldest fade away
-        WsMud& m = g_wsMud[i]; if (m.dying) continue;
-        if (wsIsSprayV(m.variant)) { if (aliveSpray > sprayCap) { m.dying = true; --aliveSpray; } }
-        else if (alive > g_cfg.wsMud) { m.dying = true; --alive; }
+    for (int guard = 0; guard < 8 && (alive > g_cfg.wsMud || aliveSpray > sprayCap); ++guard) {   // over a cap: the smallest of the older lumps dissolves into the haze where it lies (its dirt stays on the glass)
+        int vi = -1;
+        for (int i = 0; i < (int)g_wsMud.size(); ++i) {
+            const WsMud& m = g_wsMud[i]; if (m.dying || m.age < 1.f) continue;
+            const bool spray = wsIsSprayV(m.variant);
+            if (spray ? aliveSpray <= sprayCap : alive <= g_cfg.wsMud) continue;
+            if (vi < 0 || m.r < g_wsMud[vi].r) vi = i;
+        }
+        if (vi < 0) break;
+        g_wsMud[vi].dying = true; if (wsIsSprayV(g_wsMud[vi].variant)) --aliveSpray; else --alive;
     }
     for (WsMud& m : g_wsMud) {
-        m.age += dt; if (m.dying) m.fade -= dt / 2.f;
-        else if (m.age > 0.3f) m.fade -= dt * (g_wsRainEff * 0.010f + (m.variant == kMudSpeckle ? 0.03f : 0.f) + (m.variant == kMudSmear ? 1.5f : 1.f) * shed);   // rain slowly washes it off; dirty water dries
+        m.age += dt;
+        if (m.dying) {                                                 // dissolving: it shrinks over about a second and a half, and what it loses becomes haze around it
+            const float area = wsl::lumpArea(m.r), give = (area < wsl::lumpArea(0.0012f)) ? area : area * std::min(1.f, dt / 1.5f);
+            wsl::fieldAddTotal(g_wsDirt, kGX, kGY, m.x, m.y, std::max(2.f, m.r * (float)kGY), wsl::areaToFilm(give, W, H, kGX, kGY));
+            m.r = wsl::lumpRadius(area - give);
+            if (area - give <= 0.f) m.fade = 0.f;
+        } else if (m.age > 0.3f) m.fade -= dt * wsl::weatherResist(m.r) * (g_wsRainEff * 0.010f + (m.variant == kMudSpeckle ? 0.03f : 0.f) + (m.variant == kMudSmear ? 1.5f : 1.f) * shed);   // rain slowly washes it off; dirty water dries (a big lump hardly)
     }
     g_wsMud.erase(std::remove_if(g_wsMud.begin(), g_wsMud.end(), [](const WsMud& m) { return m.fade <= 0.06f; }), g_wsMud.end());
 }
