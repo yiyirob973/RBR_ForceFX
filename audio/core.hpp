@@ -621,6 +621,8 @@ public:
     virtual void setWheelTone(int wheel, float tone) { (void)wheel; (void)tone; }
     // The camera view: how inside the car the listener is, 0 (outside) .. 1 (the cockpit) (see cabin.hpp). Optional.
     virtual void setInside(float a) { (void)a; }
+    // The rolling sound of one tyre running through water (the bank's water_loop), gains and playback rate. Optional.
+    virtual void setWading(int wheel, float gl, float gr, float rate) { (void)wheel; (void)gl; (void)gr; (void)rate; }
     virtual void trigger(SoundEvent kind, int cls, float gl, float gr, float rate) = 0;
     virtual void silence() = 0;
     // The sink decides which sets exist (it owns the sound bank); the controller follows it.

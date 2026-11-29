@@ -157,4 +157,40 @@ TEST(splash_event_plays_the_splash_sound) {
     CHECK(mixer2.activeShots() == 0);
 }
 
+// ---------------------------------------------------------------- the splash stands out, and tyres in water roll with the water sound
+static SoundBank bankWithRbrWater() {
+    SoundBank b; std::vector<float> loop(44100 * 3);
+    unsigned x = 7; for (size_t i = 0; i < loop.size(); ++i) { x = x * 1664525u + 1013904223u; loop[i] = 0.3f * ((float)((x >> 8) & 0xFFFF) / 32767.5f - 1.0f); }
+    b.add("water_loop", loop); wsnd::addWaterFallbacks(b); return b;
+}
+static float playPeak(Mixer& m, int blocks) { float buf[1024], pk = 0; for (int b = 0; b < blocks; ++b) { m.read(buf, 512); for (float f : buf) pk = std::max(pk, std::fabs(f)); } return pk; }
+
+TEST(a_splash_is_clearly_audible_in_the_cockpit_view_even_for_a_wet_ford) {
+    const SoundBank bank = bankWithRbrWater(); Mixer m; Settings s;
+    m.master = s.masterVolume; m.total = s.totalGain;
+    m.cabin.configure(true, cabin::kLowpassHz, cabin::kBassDb, cabin::kReverb, cabin::kBoomDb); m.cabin.setTrim(cabin::kTrim); m.cabin.setInside(1.0f);
+    MixerSink sink(m, bank, s);
+    const float k = 0.55f, g = 1.8f * (0.30f + 0.70f * k);                       // what DynamicAudio::splash sends (kSplashGain = 1.8)
+    sink.trigger(SoundEvent::Splash, 0, g * 0.8f, g * 0.8f, 1.15f - 0.30f * k);
+    CHECK(playPeak(m, 80) > 0.3f);
+}
+
+TEST(tyres_in_the_water_play_the_water_loop_and_silence_stops_it) {
+    const SoundBank bank = bankWithRbrWater(); Mixer m; Settings s; m.master = s.masterVolume; m.total = s.totalGain;
+    MixerSink sink(m, bank, s);
+    playPeak(m, 4);
+    CHECK(playPeak(m, 20) < 0.001f);                                              // nothing in the water, nothing heard
+    for (int w = 0; w < 4; ++w) sink.setWading(w, 0.4f, 0.4f, 1.0f);
+    CHECK(playPeak(m, 40) > 0.05f);                                               // a tyre in the water rolls with the water sound
+    sink.silence();
+    playPeak(m, 140);   // the release is 110 ms: it takes a good second to be inaudible
+    CHECK(playPeak(m, 20) < 0.001f);
+}
+
+TEST(wading_needs_a_water_loop_in_the_bank_and_bad_wheels_are_ignored) {
+    SoundBank bank; Mixer m; Settings s; MixerSink sink(m, bank, s);              // no water_loop at all
+    sink.setWading(0, 0.5f, 0.5f, 1.0f); sink.setWading(-1, 1.f, 1.f, 1.f); sink.setWading(9, 1.f, 1.f, 1.f);
+    CHECK(playPeak(m, 20) < 0.001f);
+}
+
 int main() { return mini::RunAll(); }

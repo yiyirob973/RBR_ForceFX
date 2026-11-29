@@ -143,15 +143,36 @@ public:
     }
 
     // A tyre hit (or left) standing water: plays the splash, panned to that tyre, louder and lower the harder it hit (0..1).
+    // The splash is a short burst that has to stand out over the engine and the road in the cockpit, so it is played well above the other one-shots.
     // Safe to call from any thread.
     void splash(float strength, int tyre) {
-        if (state_.load() != Running) return;
+        if (state_.load() != Running) { if (splashLogs_++ < 20) log("Dynamic audio: splash asked for but the audio is not running"); return; }
         std::lock_guard<std::mutex> lk(mu_);
         if (!s_) return;
         const float k = strength > 0.0f ? (strength < 1.0f ? strength : 1.0f) : 0.0f;
         const int w = tyre >= 0 && tyre < 4 ? tyre : 0;
-        float l, r; panGains(kWheelPan[w], (0.30f + 0.70f * k) * kWheelScale[w], l, r);
+        float l, r; panGains(kWheelPan[w], kSplashGain * (0.30f + 0.70f * k) * kWheelScale[w], l, r);
         s_->sink->trigger(SoundEvent::Splash, 0, l, r, 1.15f - 0.30f * k);
+        if (splashLogs_++ < 20) {
+            const SoundBank::Variants* v = s_->bank->get("water_splash");
+            log("Dynamic audio: splash, strength " + std::to_string(k).substr(0, 4) + ", tyre " + std::to_string(w) + ", gains " + std::to_string(l).substr(0, 4) + "/" + std::to_string(r).substr(0, 4) +
+                ", " + std::to_string(v ? v->size() : 0) + " splash sounds in the bank, " + std::to_string(s_->mixer->activeShots()) + " one-shots playing, event level " + std::to_string(s_->settings.eventLevel).substr(0, 4));
+        }
+    }
+
+    // The rolling sound of tyres running through water: each tyre's share in the water (0..1, from the water effect) and the speed. Call it every frame.
+    // It follows the water the tyre is in, so a ford made of wet gravel sounds like water too, not only the Water_Surface material. Safe to call from any thread.
+    void wading(const float immersion[4], float kmh) {
+        if (state_.load() != Running) return;
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!s_) return;
+        const float v = kmh > 0.0f ? (kmh < 70.0f ? kmh / 70.0f : 1.0f) : 0.0f;            // quiet when crawling, full from about 70 km/h
+        const float rate = 0.80f + 0.35f * (kmh > 0.0f ? (kmh < 120.0f ? kmh / 120.0f : 1.0f) : 0.0f);
+        for (int w = 0; w < 4; ++w) {
+            const float im = immersion[w] > 0.0f ? (immersion[w] < 1.0f ? immersion[w] : 1.0f) : 0.0f;
+            float l, r; panGains(kWheelPan[w], kWadeGain * im * (0.25f + 0.75f * v) * kWheelScale[w], l, r);
+            s_->sink->setWading(w, im > 0.0f ? l : 0.0f, im > 0.0f ? r : 0.0f, rate);
+        }
     }
 
     // Units of the telemetry speed field, from SpeedIsKph in [ForceFX]: one setting for the whole plugin.
@@ -244,6 +265,9 @@ private:
     long long frames_ = 0;
 
     void log(const std::string& s) { if (hooks_.log) hooks_.log(s); }
+    static constexpr float kSplashGain = 1.8f;    // the splash against the other one-shots (measured: about 0.2 of full scale in the cockpit view at x1)
+    static constexpr float kWadeGain = 0.55f;     // the rolling water sound of one tyre in the water, at full speed
+    std::atomic<int> splashLogs_{0};
 
     void teardown() {
         std::unique_ptr<Session> old;

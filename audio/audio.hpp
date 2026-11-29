@@ -462,6 +462,9 @@ public:
                 wheel_[w].back()->toneSet = t; slide_[w].back()->toneSet = t; squeal_[w].back()->toneSet = 0.3f * t;
             }
         rumble_ = mixer.addVoice(bank.get("debris_rumble"));
+        // The water rolling sound for each tyre, on its own voices: it follows the water the tyre is in (see DynamicAudio::wading), not the material name.
+        const SoundBank::Variants* wl = bank.get("water_loop"); if (!wl) wl = bank.get("water_surface_loop");
+        for (int w = 0; w < 4; ++w) { wade_[w] = mixer.addVoice(wl); wade_[w]->toneSet = -0.8f; }
     }
     const ISoundSets* soundSets() const override { return map_; }
 
@@ -473,6 +476,10 @@ public:
     }
     void setInside(float a) override { mixer_.cabin.setInside(a); }
     void setSlideLoop(int w, int i, float gl, float gr, float rate) override { set(slide_[w], i, gl, gr, rate); }
+    void setWading(int w, float gl, float gr, float rate) override {
+        if (w < 0 || w > 3 || !wade_[w]) return;
+        wade_[w]->tgtL = gl; wade_[w]->tgtR = gr; wade_[w]->rate = rate;
+    }
     void setSquealLoop(int w, int i, float gl, float gr, float rate) override { set(squeal_[w], i, gl, gr, rate); }
     void setRumble(float gl, float gr) override { rumble_->tgtL = gl * rumbleLevel_; rumble_->tgtR = gr * rumbleLevel_; rumble_->rate = 1.f; }
     void trigger(SoundEvent kind, int i, float gl, float gr, float rate) override {
@@ -513,6 +520,7 @@ public:
         for (int w = 0; w < 4; ++w)
             for (size_t i = 0; i < wheel_[w].size(); ++i) { set(wheel_[w], (int)i, 0, 0, 1); set(slide_[w], (int)i, 0, 0, 1); set(squeal_[w], (int)i, 0, 0, 1); }
         rumble_->tgtL = rumble_->tgtR = 0.f;
+        for (int w = 0; w < 4; ++w) if (wade_[w]) { wade_[w]->tgtL = 0.f; wade_[w]->tgtR = 0.f; }
     }
 private:
     static void set(std::vector<LoopVoice*>& v, int i, float gl, float gr, float rate) {
@@ -526,6 +534,7 @@ private:
     const SoundSetMap* map_ = nullptr;
     std::vector<LoopVoice*> wheel_[4], slide_[4], squeal_[4];
     LoopVoice* rumble_ = nullptr;
+    LoopVoice* wade_[4] = {nullptr, nullptr, nullptr, nullptr};
     std::mt19937 rng_{4242};
 };
 
