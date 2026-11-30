@@ -271,7 +271,8 @@ private:
         for (int k = 0; k < kModes; ++k) L.g[k] = (float)(w[k] * cabin::kModalKappa / std::sqrt(2.0 * f[k] / (q[k] * kSampleRate)));
         L.mix = (float)(cabin::kModalMix * R.mixScale * (0.7 + 0.6 * rnd()));
         const double chirp = (R.chirpLo + (R.chirpHi - R.chirpLo) * rnd()) * (known ? 1.0 + 0.5 * far : 1.0);   // how big the bending-wave chirp is
-        const double top = (R.topLo + (R.topHi - R.topLo) * rnd()) * (known ? 1.0 - 0.35 * far : 1.0), shelfDb = cabin::kDirectShelfDb * R.shelfScale * (0.5 + rnd());
+        const double top = (R.topLo + (R.topHi - R.topLo) * rnd()) * (known ? 1.0 - 0.35 * far : 1.0);
+        const double shelfDb = cabin::kDirectShelfDb * R.shelfScale * (0.5 + rnd());
         for (int c = 0; c < 2; ++c) {
             for (int k = 0; k < 6; ++k) { L.disp[c][k] = AllpassFirst(); L.disp[c][k].set(cabin::kDispersionHz[k] * chirp); }
             L.lp[c] = Biquad(); L.lp[c].lowpass(top, 0.7071); L.shelf[c] = Biquad(); L.shelf[c].lowShelf(250.0, shelfDb);
