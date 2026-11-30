@@ -255,7 +255,7 @@ private:
         auto rnd = [&st]() { st ^= st << 13; st ^= st >> 17; st ^= st << 5; return (double)(st & 0xFFFFFF) / 16777216.0; };
         for (int k = 0; k < 4; ++k) rnd();                                         // the first few draws of a xorshift are too alike
         const Recipe R = recipeFor(spot);
-        const double far = std::min(1.0, std::max(0.0, (double)spot.distance));
+        const double distNorm = std::min(1.0, std::max(0.0, (double)spot.distance));
         const bool known = spot.place != cabin::Place::Any;
         double f[kModes], q[kModes], w[kModes]; int n = 0;
         for (; n < 3; ++n) { f[n] = R.lowLo * std::pow(R.lowHi / R.lowLo, rnd()); q[n] = R.lowQ0 + (R.lowQ1 - R.lowQ0) * rnd(); w[n] = R.lowW; }   // damped
@@ -270,8 +270,8 @@ private:
             for (int k = 0; k < kModes; ++k) { L.modal[c][k] = Biquad(); L.modal[c][k].bandpass(f[k] * (c ? ear : 1.0), q[k]); }
         for (int k = 0; k < kModes; ++k) L.g[k] = (float)(w[k] * cabin::kModalKappa / std::sqrt(2.0 * f[k] / (q[k] * kSampleRate)));
         L.mix = (float)(cabin::kModalMix * R.mixScale * (0.7 + 0.6 * rnd()));
-        const double chirp = (R.chirpLo + (R.chirpHi - R.chirpLo) * rnd()) * (known ? 1.0 + 0.5 * far : 1.0);   // how big the bending-wave chirp is
-        const double top = (R.topLo + (R.topHi - R.topLo) * rnd()) * (known ? 1.0 - 0.35 * far : 1.0);
+        const double chirp = (R.chirpLo + (R.chirpHi - R.chirpLo) * rnd()) * (known ? 1.0 + 0.5 * distNorm : 1.0);   // how big the bending-wave chirp is
+        const double top = (R.topLo + (R.topHi - R.topLo) * rnd()) * (known ? 1.0 - 0.35 * distNorm : 1.0);
         const double shelfDb = cabin::kDirectShelfDb * R.shelfScale * (0.5 + rnd());
         for (int c = 0; c < 2; ++c) {
             for (int k = 0; k < 6; ++k) { L.disp[c][k] = AllpassFirst(); L.disp[c][k].set(cabin::kDispersionHz[k] * chirp); }
