@@ -22,9 +22,9 @@ struct Config {
     int   fxWater = 1;               // splash, wading and (optionally) aquaplaning when the tyres are in standing water
     float waterGain = 1.0f;          // 0..2: strength of the splash thump, the wading rumble and the kick on entry
     int   fxWeight = 1;              // weight transfer: RBR's steering force follows the weight on the front tyres and across the car (effects/weight_transfer.hpp)
-    float weightLight = 1.0f;        // 0..2: 1 = the steering loses force in proportion to the front load lost under acceleration (never more than 60%); 0 = off
+    float weightLight = 1.25f;       // 0..2: 1 = the steering loses force in proportion to the front load lost under acceleration (never more than 60%); 0 = off
     float weightHeavy = 0.0f;        // 0..2: 1 = the steering gains force in proportion to the front load gained under braking (0 = off: RBR already makes it heavy)
-    float weightCorner = 1.0f;       // 0..2: 1 = up to 25% more force from cornering load and up to 35% more while the load swings across (never more than 50% together)
+    float weightCorner = 1.25f;      // 0..2: 1 = up to 25% more force from cornering load and up to 35% more while the load swings across (never more than 50% together)
     float waterHeavy = 0.6f;         // 0..2: how much heavier the steering gets while the front tyres push through water (0 = off, 1 = double RBR's force)
     float lockLight = 1.0f;          // 0..2: how far RBR's force lightens while the front tyres are locked (0 = off, 1 = by half when both are fully locked)
     int   fxCrash = 1;               // a jolt on RBR's own force when the car hits something
