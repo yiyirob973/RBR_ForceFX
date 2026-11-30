@@ -103,7 +103,6 @@ struct Settings {
     bool enableCrashes = true;         // crash sounds: a tree, a big rock or a wall (see crash.hpp)
     double crashMinG = 3.0, crashLevel = 1.5;   // body acceleration (g) that can be a crash; how loud (fixed balance, not a setting)
     bool debugLog = false;
-    bool startupBeep = true;           // short test tone when the plugin starts: proves the audio output path
 
     PacketLayout packet;
 };
@@ -159,7 +158,6 @@ inline void applySetting(Settings& s, const std::string& key, const std::string&
     else if (key == "EnableCrashes") s.enableCrashes = toBool(v);
     else if (key == "CrashMinG") s.crashMinG = clampd(d(), 1.0, 12.0);
     else if (key == "DebugLog") s.debugLog = toBool(v);
-    else if (key == "StartupBeep") s.startupBeep = toBool(v);
 }
 
 // Reads key = value lines. With a section name, only that [section] is read (ForceFX.ini holds several); with an empty

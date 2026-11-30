@@ -31,8 +31,6 @@ struct Profile {
 };
 // A stripped motorsport shell (bare steel / carbon, Lexan, no carpet): the cabin of a rally car.
 constexpr Profile Race() { return Profile{650.0, 2600.0, 3800.0, 8.0, 5.0, 0.5, 9.0, 8.0, 9000.0, 0.19, 70.0}; }
-// A damped street interior (bitumen damping, carpet, laminated glass), kept for when a car needs it.
-constexpr Profile Street() { return Profile{350.0, 350.0, 3200.0, 3.0, 6.0, 0.4, 5.0, 4.0, 1800.0, 0.08, 22.0}; }
 
 constexpr double kModeHz[4] = {71.0, 118.0, 138.0, 149.0};      // the cabin's air modes: (1,0,0), (0,1,0), (1,1,0), (0,0,1)
 constexpr double kStructureLowpassHz = 230.0;                    // the structure-borne path: 24 dB per octave

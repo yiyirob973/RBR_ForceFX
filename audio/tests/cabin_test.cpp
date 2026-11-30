@@ -47,7 +47,6 @@ static std::vector<float> tone(double hz, int frames) {
     for (int i = 0; i < frames; ++i) d[2 * i] = d[2 * i + 1] = (float)(0.5 * std::sin(2.0 * 3.14159265358979 * hz * i / kSampleRate));
     return d;
 }
-static double rmsTail(const std::vector<float>& d) { double s = 0; size_t n = 0; for (size_t i = d.size() / 2; i < d.size(); ++i) { s += (double)d[i] * d[i]; ++n; } return std::sqrt(s / n); }
 static void setupFilter(CabinFilter& f) { f.configure(true); }
 
 TEST(outside_the_car_the_filter_leaves_the_sound_exactly_alone) {
@@ -105,11 +104,6 @@ TEST(the_cabin_is_narrower_than_the_open_air) {
     CHECK(side < mid - 3.0);                                                         // the side signal loses at least 3 dB more than the middle
     CHECK(std::fabs(gainDb(r, 400, 0.0f, true)) < 1e-4);
 }
-TEST(a_street_interior_is_duller_and_less_boomy_than_a_stripped_race_shell) {
-    const cabin::Profile race = cabin::Race(), street = cabin::Street();
-    CHECK(avgGainDb(street, 2500, 1.0f) < avgGainDb(race, 2500, 1.0f) - 3.0);
-    CHECK(gainDb(street, 71, 1.0f) < gainDb(race, 71, 1.0f) - 2.0);                      // the cabin's lowest air mode: +9 dB sharp against +5 dB broad
-}
 TEST(the_cabin_moves_with_the_view_and_does_not_crossfade_against_itself) {
     // a steady 1 kHz tone while the view goes from outside to inside: it only gets quieter, smoothly, with no dip below where it ends up
     const cabin::Profile r = cabin::Race(); const double finalGain = std::pow(10.0, gainDb(r, 1000, 1.0f) / 20.0);
@@ -141,14 +135,14 @@ TEST(the_early_reflections_start_at_about_1_ms_and_the_network_decays_in_the_set
         int t5 = -1, t25 = -1; for (size_t i = 0; i < e.size(); ++i) { const double db = 10.0 * std::log10(edc[i] / edc[0] + 1e-30); if (t5 < 0 && db < -5.0) t5 = (int)i; if (t25 < 0 && db < -25.0) { t25 = (int)i; break; } }
         return t25 > t5 && t5 >= 0 ? 3.0 * (t25 - t5) / kSampleRate : -1.0;
     };
-    const double race = t60(cabin::Race()), street = t60(cabin::Street());
+    const double race = t60(cabin::Race());
     CHECK(race > 0.10 && race < 0.26);                                                   // a stripped shell: about 0.19 s
-    CHECK(street > 0.03 && street < 0.14 && race > 1.5 * street);                        // a damped street interior is much shorter
 }
 TEST(the_dispersion_cascade_delays_the_low_end_of_a_click_by_a_few_ms) {
     AllpassFirst ap[6]; for (int k = 0; k < 6; ++k) ap[k].set(cabin::kDispersionHz[k]);
     auto phase = [&](double hz) {
-        for (auto& a : ap) a = AllpassFirst(); for (int k = 0; k < 6; ++k) ap[k].set(cabin::kDispersionHz[k]);
+        for (auto& a : ap) a = AllpassFirst();
+        for (int k = 0; k < 6; ++k) ap[k].set(cabin::kDispersionHz[k]);
         double sx = 0, cx = 0; const int n = 4 * kSampleRate;
         for (int i = 0; i < n; ++i) { float v = (float)std::sin(2.0 * 3.14159265358979 * hz * i / kSampleRate); for (auto& a : ap) v = a.process(v);
             if (i > kSampleRate) { sx += v * std::sin(2.0 * 3.14159265358979 * hz * i / kSampleRate); cx += v * std::cos(2.0 * 3.14159265358979 * hz * i / kSampleRate); } }
@@ -175,7 +169,6 @@ TEST(a_stone_rings_the_structure_longer_in_a_stripped_shell_than_in_a_damped_one
     cabin::Profile ringing = cabin::Race(), dead = cabin::Race(); ringing.debrisQ = 300.0; dead.debrisQ = 2.0;   // the ring is kept modest in the real cabin (Q 70), so compare the extremes
     const double a = ringAvg(ringing, 1.0f, 25.0, 90.0), b = ringAvg(dead, 1.0f, 25.0, 90.0);
     CHECK(a > 1.5 * b);                                                                  // the modes are still ringing after the click is over
-    CHECK(ringAvg(cabin::Street(), 1.0f, 25.0, 90.0) < 0.5 * ringAvg(cabin::Race(), 1.0f, 25.0, 90.0));   // a damped cabin rings much less than a stripped shell
     CHECK(ringAvg(cabin::Race(), 1.0f, 25.0, 90.0) > 100.0 * ringAvg(cabin::Race(), 0.0f, 25.0, 90.0));   // and outside the car there is no cabin at all
 }
 // Where the ring's energy sits, as the ratio of two bands (1.5 to 3 kHz against 3 to 7 kHz), for one hit.
@@ -336,6 +329,22 @@ TEST(the_direct_path_never_makes_nan_or_blows_up) {
     const std::vector<float> loud(4000, 1.0f); float buf[1024];
     for (int k = 0; k < 40; ++k) m.playOneShot(&loud, 3.0f, 3.0f, 1.0f);
     for (int b = 0; b < 40; ++b) { m.read(buf, 512); for (float f : buf) { CHECK(std::isfinite(f)); CHECK(std::fabs(f) <= 1.0f); } }
+}
+
+TEST(a_nan_or_infinite_gain_or_pitch_never_reaches_the_mixer_and_good_sounds_still_play) {
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    Mixer m; m.cabin.configure(true); m.cabin.setInside(1.0f);
+    const std::vector<float> click(2000, 0.5f); float buf[1024];
+    m.playOneShot(&click, nan, 1.0f, 1.0f); m.playOneShot(&click, 1.0f, inf, 1.0f); m.playOneShot(&click, 1.0f, 1.0f, nan); m.playOneShot(&click, 1.0f, 1.0f, -inf);
+    CHECK(m.activeShots() == 0);                                                          // all four refused
+    for (int b = 0; b < 8; ++b) { m.read(buf, 512); for (float f : buf) CHECK(std::isfinite(f) && std::fabs(f) <= 1.0f); }
+    m.master = nan; m.total = nan;                                                        // even a bad master gain is not a click
+    m.playOneShot(&click, 1.0f, 1.0f, 1.0f);
+    for (int b = 0; b < 4; ++b) { m.read(buf, 512); for (float f : buf) CHECK(std::isfinite(f) && std::fabs(f) <= 1.0f); }
+    m.master = 0.8f; m.total = 1.0f;
+    m.playOneShot(&click, 1.0f, 1.0f, 1.0f);
+    double e = 0; for (int b = 0; b < 4; ++b) { m.read(buf, 512); for (float f : buf) { CHECK(std::isfinite(f)); e += (double)f * f; } }
+    CHECK(e > 1e-3);                                                                      // the filters were not poisoned: a good sound still comes out
 }
 
 int main() { return mini::RunAll(); }

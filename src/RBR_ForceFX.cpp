@@ -38,9 +38,7 @@
 //
 // Telemetry: NGP needs UDP telemetry switched on, but the destination doesn't matter. ForceFX picks the packets up as
 //   NGP sends them, by watching the Winsock send calls inside the RBR process (see PacketTap), so it needs no UDP port
-//   of its own and won't fight SimHub or anything else for one. As a backup it also listens on UdpPort, so a setup where
-//   the hook can't see NGP's packets still works if NGP is pointed at that port, for example
-//   udpTelemetryEndpoints=127.0.0.1:6776,127.0.0.1:6778. TelemetrySource in ForceFX.ini chooses hook, UDP, or both (default).
+//   of its own and won't fight SimHub or anything else for one.
 //   The packet layout is NGP 7.4.778's TelemetryData (664 bytes). Offsets are configurable in ForceFX.ini.
 //
 // Live level while driving: Numpad + and - change the overall level in equal-loudness steps (x or / 0.85) and
@@ -197,7 +195,7 @@ void SyncConfig(Config& c, const std::string& path, bool write) {
         if (write) { snprintf(b, sizeof(b), "%d", v); WritePrivateProfileStringA(S, k, b, path.c_str()); }
         else { GetPrivateProfileStringA(S, k, "", b, sizeof(b), path.c_str()); if (b[0]) v = atoi(b); }
     };
-    I("TelemetrySource", c.telemetrySource);  I("UdpPort", c.udpPort);  I("MinPacketBytes", c.minPacket);
+    I("MinPacketBytes", c.minPacket);
     I("EngineMaxMagnitude", c.engineMaxMag); I("RoadMaxMagnitude", c.roadMaxMag);
     I("BrakeMaxMagnitude", c.brakeMaxMag); I("TotalMaxMagnitude", c.totalMaxMag);
     F("ImpactGain", c.impactGain);
@@ -1912,7 +1910,6 @@ private:
     std::atomic<bool> m_test{false};
     std::atomic<int>  m_testPhase{0};
     std::atomic<long long> m_packets{0};
-    std::atomic<int>       m_source{0};      // where the latest packet came from: 0 none yet, 1 NGP send hook, 2 UDP port
     std::atomic<float> m_mag[S_COUNT], m_hz[S_COUNT];
     std::atomic<float> m_dRpm{0}, m_dSpeed{0}, m_dThr{0}, m_dBrk{0}, m_dTex{0}, m_dRough{0}, m_dBump{0},
                        m_dDive{0}, m_dLock{0};
@@ -1989,7 +1986,6 @@ private:
         GameDeviceTap::I().Arm(dev.guid);
         m_connectedIdx = m_sel;
         m_packets = 0;
-        m_source = 0;
         m_pktLen = 0;
         m_run = true;
         m_thread = std::thread(&ForceFXPlugin::Loop, this);
@@ -2096,41 +2092,14 @@ private:
         Config base;                           // this thread's own copy of m_cfg, because the menu edits m_cfg on the UI thread
         { std::lock_guard<std::mutex> lk(m_mtx); base = m_cfg; }
         int seenRev = m_cfgRev.load();
-        // Telemetry comes from NGP's send call (the hook in PacketTap), from our own UDP port, or from both. The hook wins
-        // whenever it is delivering, so a setup that happens to feed both never counts a packet twice.
-        const bool useTap = base.telemetrySource != 2 && PacketTap::Installed();
-        const bool useUdp = base.telemetrySource != 1 && base.udpPort > 0;
-        WSADATA wsa;
-        bool wsaOk = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
-        SOCKET sock = INVALID_SOCKET;
-        WSAEVENT sockEvent = WSA_INVALID_EVENT;
-        if (wsaOk && useUdp) {
-            sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-            if (sock != INVALID_SOCKET) {
-                sockaddr_in a{};
-                a.sin_family = AF_INET;
-                a.sin_port = htons((u_short)base.udpPort);
-                a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);   // telemetry is local only
-                sockEvent = WSACreateEvent();
-                if (bind(sock, (sockaddr*)&a, sizeof(a)) == SOCKET_ERROR || sockEvent == WSA_INVALID_EVENT ||
-                    WSAEventSelect(sock, sockEvent, FD_READ) == SOCKET_ERROR) {
-                    Logf("Couldn't listen on UDP port %d (WSA error %d)%s", base.udpPort, WSAGetLastError(),
-                         useTap ? ". That's fine, the telemetry hook is in use" : ". Is another app using that port?");
-                    if (sockEvent != WSA_INVALID_EVENT) { WSACloseEvent(sockEvent); sockEvent = WSA_INVALID_EVENT; }
-                    closesocket(sock); sock = INVALID_SOCKET;
-                }
-            }
-        }
-        const bool haveSock = sock != INVALID_SOCKET;
+        // Telemetry comes from NGP's own send call, seen by the hook in PacketTap.
+        const bool useTap = PacketTap::Installed();
         if (useTap) PacketTap::Activate();
-        if (!useTap && !haveSock) Logf("No telemetry source is available, so only the test mode will work");
-        else Logf("Telemetry source: %s%s%s", useTap ? "NGP send hook" : "", useTap && haveSock ? " + " : "",
-                  haveSock ? "UDP port (backup)" : "");
-        HANDLE waitOn[2]; DWORD nWait = 0;
+        if (!useTap) Logf("No telemetry source is available, so only the test mode will work");
+        else Logf("Telemetry source: NGP send hook");
+        HANDLE waitOn[1]; DWORD nWait = 0;
         if (useTap) waitOn[nWait++] = PacketTap::g_event;
-        if (haveSock) waitOn[nWait++] = sockEvent;
 
-        std::vector<uint8_t> buf(2048);
         FFLayer ff;
         Dsp dsp;
         Synth synth;
@@ -2149,7 +2118,7 @@ private:
         auto lastRx = t0 - std::chrono::seconds(10);
         unsigned lastWaterEvents = 0; int waterLogs = 0;   // splashes already handed on to the audio and the windscreen, and how many were logged
         bool audioQuiet = false;               // the audio has been told that telemetry stopped
-        auto lastPkt = t0, lastApply = t0, nextTry = t0, tapLastRx = t0 - std::chrono::seconds(10), nextRescan = t0, nextUpdCount = t0 + std::chrono::seconds(1);
+        auto lastPkt = t0, lastApply = t0, nextTry = t0, nextRescan = t0, nextUpdCount = t0 + std::chrono::seconds(1);
 
         // Which car is this? The name comes from RSF / RBR (see ResolveCarIdentity). We keep polling rather than relying on
         // a few events, because the car is changed in the menus where no telemetry flows, and RSF may write its files a
@@ -2168,7 +2137,8 @@ private:
                 if (const CarProfile* m = carDb.Match(id.name, id.rsfId, score)) prof = *m;
             ApplyProfile(base, prof, eff);
             m_audio.setCar(eff.drivetrain, eff.wheelbase, eff.cgToFront, eff.trackWidth);
-            if (!sameCar) { dsp = Dsp(); synth.rpmPeak = 0; synth.revLearn.Reset(); synth.grip = Tyre::GripLearner(); }           // a different car, so forget what the last one taught us
+            if (!sameCar) { dsp = Dsp(); synth.rpmPeak = 0; synth.revLearn.Reset(); synth.grip = Tyre::GripLearner();
+                synth.water.Reset(); synth.wout = Water::Out(); synth.weight.Reset(); synth.wt = WeightTransfer::Out(); }           // a different car, so forget what the last one taught us
             char lab[200];
             if (prof.found) snprintf(lab, sizeof(lab), "-> %s%s%s (match %.2f)", prof.name.empty() ? prof.section.c_str() : prof.name.c_str(),
                                      prof.preset.empty() ? "" : ", ", prof.preset.c_str(), score);
@@ -2181,11 +2151,10 @@ private:
                  id.name.c_str(), lab, eff.cylinders, eff.rpmMax, eff.weightFeel, Tyre::DrivetrainName(eff.drivetrain), sameCar ? "  (profiles reloaded)" : "");
         };
 
-        // One telemetry packet, from either source. ts is when it was sent (or arrived), so packets that pile up
-        // in the queue still get the right time step between them.
-        auto handlePacket = [&](const uint8_t* data, int n, Clock::time_point ts, int source) {
+        // One telemetry packet. ts is when it was sent, so packets that pile up in the queue still get the right
+        // time step between them.
+        auto handlePacket = [&](const uint8_t* data, int n, Clock::time_point ts) {
             m_packets++;
-            m_source = source;
             const float pdt = std::max(0.0f, std::chrono::duration<float>(ts - lastPkt).count());
             lastPkt = ts; lastRx = ts;
             if (pdt > 1.0f) { carForce = true; m_audio.telemetryLost(); }   // telemetry is back after a pause: probably a new stage, maybe a new car
@@ -2194,6 +2163,7 @@ private:
                 for (int i = 0; i < 4; ++i) dsp.statRef[i] = Ema();
                 dsp.thumpL = dsp.thumpR = 0;
                 dsp.land.NewStage(); dsp.crash.reset();
+                synth.water.Reset(); synth.wout = Water::Out();   // a ford from the last stage must not carry over into the start
             }
             ParsePacket(eff, data, n, live, dsp, pdt);
             m_audio.feed(data, n, std::chrono::duration<double>(ts.time_since_epoch()).count());
@@ -2210,26 +2180,14 @@ private:
         m_audio.setActive(base.fxAudio != 0);
         m_audio.setVolume(base.audioVolume);
         while (m_run) {
-            // Wait for a packet from either source (or 20 ms), then handle everything that has arrived.
+            // Wait for a packet (or 20 ms), then handle everything that has arrived.
             if (nWait) {
                 WaitForMultipleObjects(nWait, waitOn, FALSE, 20);
                 if (useTap) {
                     PacketTap::Slot sl;
                     while (PacketTap::Pop(sl)) {
                         if (sl.len < base.minPacket) continue;
-                        tapLastRx = sl.ts;
-                        handlePacket(sl.d, sl.len, sl.ts, 1);
-                    }
-                }
-                if (haveSock) {
-                    WSAResetEvent(sockEvent);
-                    for (;;) {
-                        const int n = recvfrom(sock, (char*)buf.data(), (int)buf.size(), 0, nullptr, nullptr);
-                        if (n == SOCKET_ERROR) break;                          // nothing more waiting
-                        const auto ts = Clock::now();
-                        if (n < base.minPacket) continue;
-                        if (useTap && std::chrono::duration<float>(ts - tapLastRx).count() < 1.0f) continue;   // the hook is delivering
-                        handlePacket(buf.data(), n, ts, 2);
+                        handlePacket(sl.d, sl.len, sl.ts);
                     }
                 }
             } else {
@@ -2386,12 +2344,6 @@ private:
         ff.Destroy();
         m_audio.telemetryLost();
         if (useTap) PacketTap::Deactivate();
-        if (sock != INVALID_SOCKET) {
-            WSAEventSelect(sock, sockEvent, 0);
-            closesocket(sock);
-        }
-        if (sockEvent != WSA_INVALID_EVENT) WSACloseEvent(sockEvent);
-        if (wsaOk) WSACleanup();
     }
 
     // ------------------------------------------------------------ in-game settings menu (UI thread only)
@@ -2678,7 +2630,7 @@ public:
             m_camera.configure(g_dir, h, m_cfg.fxCamera != 0, m_cfg.fxWindscreen != 0);
         }
 
-        if (m_cfg.telemetrySource != 2) {
+        {
             const bool ok = PacketTap::Install(m_cfg.minPacket);
             Logf("Telemetry hook: %s (%s)", ok ? "installed" : "not available", PacketTap::Describe().c_str());
             CameraSlot() = &m_camera;
@@ -2745,13 +2697,9 @@ public:
         snprintf(buf, sizeof(buf), "Status: %s", st.c_str());
         line(buf);
         static const char* const kPhase[] = {"engine sweep", "gravel", "rough / dirt", "hard braking + lock-up"};
-        const int src = m_source.load();
-        char from[48];
-        if (src == 1) snprintf(from, sizeof(from), "from NGP");
-        else if (src == 2) snprintf(from, sizeof(from), "from UDP port %d", m_cfg.udpPort);
-        else snprintf(from, sizeof(from), "(none yet)");
+        const long long pk = m_packets.load();
         snprintf(buf, sizeof(buf), "Telemetry: %lld packets %s   live gain %.0f%%%s   derate x%.2f",
-                 (long long)m_packets.load(), from, m_userGain.load() * 100.0f, m_muted ? " MUTED" : "", m_dHeat.load());
+                 pk, pk ? "from NGP" : "(none yet)", m_userGain.load() * 100.0f, m_muted ? " MUTED" : "", m_dHeat.load());
         line(buf);
         { std::string nm, pr; { std::lock_guard<std::mutex> lk(m_mtx); nm = m_carName; pr = m_carPreset; }
           snprintf(buf, sizeof(buf), "car slot %d: %s %s", m_dCar.load(), nm.empty() ? "waiting for telemetry" : nm.c_str(), pr.c_str());

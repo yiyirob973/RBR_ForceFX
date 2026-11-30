@@ -222,7 +222,6 @@ private:
         std::unique_ptr<SoundSetMap> sets;
         std::unique_ptr<MixerSink> sink;
         std::unique_ptr<AudioController> controller;
-        std::vector<float> beep;
         WaveOutPlayer player;
     };
 
@@ -332,14 +331,6 @@ private:
                 fail("audio output failed (" + why + ")");
                 loading_ = false;
                 return;
-            }
-            if (st.startupBeep) {                                      // half a second at 440 Hz: if you hear it, the output works
-                s->beep.assign((size_t)(kSampleRate / 2), 0.0f);
-                for (size_t i = 0; i < s->beep.size(); ++i) {
-                    const double t = (double)i / kSampleRate, env = std::min(1.0, std::min(t / 0.02, (0.5 - t) / 0.05));
-                    s->beep[i] = (float)(0.5 * env * std::sin(2.0 * 3.14159265358979 * 440.0 * t));
-                }
-                s->mixer->playOneShot(&s->beep, 1.0f, 1.0f, 1.0f);
             }
             {
                 std::string labels;

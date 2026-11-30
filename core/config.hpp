@@ -14,8 +14,6 @@ struct Config {
     // These defaults match the shipped ForceFX.ini, so "Reset" in the menu gives you a fresh-install setup.
 
     // telemetry connection
-    int   telemetrySource = 0;       // 0 = auto (NGP's send hook, UDP port as backup), 1 = send hook only, 2 = UDP port only
-    int   udpPort = 6778;            // backup listening port (0 = never open one). SimHub usually uses 6776: never share a port
     int   minPacket = 664;
     int   cylinders = 4;             // engine pulses per rev = cylinders / 2
 
@@ -121,8 +119,6 @@ inline Telem::Layout LayoutFromConfig(const Config& c) {
 
 // Pulls every setting back into its safe range. Runs after the ini is read and after every menu edit.
 inline void ClampConfig(Config& c) {
-    c.telemetrySource = std::max(0, std::min(c.telemetrySource, 2));
-    c.udpPort = std::max(0, std::min(c.udpPort, 65535));
     c.minPacket = std::max(64, std::min(c.minPacket, 1024));
     c.cylinders = std::max(1, std::min(c.cylinders, 16));
     c.engineMaxMag = std::max(0, std::min(c.engineMaxMag, 10000));

@@ -187,6 +187,8 @@ public:
     }
     void playOneShot(const std::vector<float>* data, float gl, float gr, float rate) {
         if (!data || data->size() < 2) return;
+        if (!std::isfinite(gl) || !std::isfinite(gr) || !std::isfinite(rate)) return;   // a NaN here would poison the cabin filters for good
+        rate = std::min(8.0f, std::max(0.05f, rate));
         std::lock_guard<std::mutex> lock(mu_);
         if (shots_.size() >= 32) shots_.erase(shots_.begin());
         shots_.push_back({data, 0.0, gl, gr, rate});
@@ -205,11 +207,17 @@ public:
     void read(float* out, int frames) {
         std::fill(out, out + 2 * (size_t)frames, 0.0f);
         for (auto& v : voices_) mixLoop(*v, out, frames);
+        for (int i = 0; i < 2 * frames; ++i) if (!std::isfinite(out[i])) out[i] = 0.0f;   // the cabin filters keep whatever they are fed
         cabin.process(out, frames);                       // the tyre noise reaches the cabin through the air: muffled
         mixShots(out, frames);                            // stones, impacts, crashes hit the structure: each hit rings the cabin in its own way
         float m = master.load(), t = total.load();
         float pk = 0.0f;
-        for (int i = 0; i < 2 * frames; ++i) { out[i] = std::max(-1.0f, std::min(1.0f, std::tanh(out[i] * m) * t)); pk = std::max(pk, std::fabs(out[i])); }
+        if (!std::isfinite(m)) m = 0.8f;
+        if (!std::isfinite(t)) t = 1.0f;
+        for (int i = 0; i < 2 * frames; ++i) {
+            const float x = std::isfinite(out[i]) ? out[i] : 0.0f;       // std::min(1, NaN) is 1: a full-scale click
+            out[i] = std::max(-1.0f, std::min(1.0f, std::tanh(x * m) * t)); pk = std::max(pk, std::fabs(out[i]));
+        }
         float old = peak_.load();
         while (pk > old && !peak_.compare_exchange_weak(old, pk)) {}
     }
@@ -228,6 +236,8 @@ private:
     void mixLoop(LoopVoice& v, float* out, int frames) {
         if (!v.variants || v.variants->empty()) return;
         float tl = v.tgtL.load(), tr = v.tgtR.load();
+        if (!std::isfinite(tl)) tl = 0.0f;
+        if (!std::isfinite(tr)) tr = 0.0f;
         bool silentNow = v.curL < 1e-4f && v.curR < 1e-4f;
         if (silentNow && tl < 1e-4f && tr < 1e-4f) { v.curL = v.curR = 0; return; }
         if (silentNow) {   // fading in from silence: new random variant and start point
@@ -246,6 +256,7 @@ private:
         float toneT = std::min(1.0f, std::max(-1.0f, v.toneSet.load() + v.toneDyn.load()));
         float tc = v.toneCur, lps = v.lpState;
         double pos = v.pos; float rateT = v.rate.load();
+        if (!std::isfinite(rateT)) rateT = 1.0f;
         float cl = v.curL, cr = v.curR, rc = v.rateCur;
         for (int i = 0; i < frames; ++i) {
             size_t i0 = (size_t)pos, i1 = i0 + 1 >= n ? 0 : i0 + 1;
@@ -266,13 +277,14 @@ private:
     }
 
     void mixShots(float* out, int frames) {
-        std::lock_guard<std::mutex> lock(mu_);
         constexpr int L = CabinFilter::kLanes;
         float* lanes[L]; uint32_t seed[L] = {}; bool wrote[L] = {};
         for (int l = 0; l < L; ++l) {
             if (lane_[l].size() < 2 * (size_t)frames) lane_[l].assign(2 * (size_t)frames, 0.0f);
             std::fill(lane_[l].begin(), lane_[l].begin() + 2 * (size_t)frames, 0.0f); lanes[l] = lane_[l].data();
         }
+        {   // the lock is only held while the shots are mixed: playOneShot (the game's thread) must never wait for the cabin DSP below
+        std::lock_guard<std::mutex> lock(mu_);
         for (size_t k = shots_.size(); k-- > 0;) {
             Shot& sh = shots_[k];
             if (sh.lane < 0) { sh.lane = cabin.pickLane(); seed[sh.lane] = cabin.nextSeed(); }     // a new hit: its own lane, tuned at random
@@ -286,6 +298,7 @@ private:
             }
             sh.pos = pos;
             if (pos >= (double)n - 1) shots_.erase(shots_.begin() + k);
+        }
         }
         cabin.processLanes(lanes, seed, wrote, frames, out);
     }
