@@ -2167,7 +2167,6 @@ private:
             }
             ParsePacket(eff, data, n, live, dsp, pdt);
             m_audio.feed(data, n, std::chrono::duration<double>(ts.time_since_epoch()).count());
-            if (source == 2) m_camera.feed(data, n);              // packets from the send hook already went to the camera
             if (live.carIndex >= 0 && live.carIndex != curSlot) { curSlot = live.carIndex; carForce = true; }
             {
                 std::lock_guard<std::mutex> lk(m_mtx);
