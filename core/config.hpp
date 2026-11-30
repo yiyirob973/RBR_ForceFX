@@ -14,8 +14,6 @@ struct Config {
     // These defaults match the shipped ForceFX.ini, so "Reset" in the menu gives you a fresh-install setup.
 
     // telemetry connection
-    int   telemetrySource = 0;       // 0 = auto (NGP's send hook, UDP port as backup), 1 = send hook only, 2 = UDP port only
-    int   udpPort = 6778;            // backup listening port (0 = never open one). SimHub usually uses 6776: never share a port
     int   minPacket = 664;
     int   cylinders = 4;             // engine pulses per rev = cylinders / 2
 
@@ -24,9 +22,9 @@ struct Config {
     int   fxWater = 1;               // splash, wading and (optionally) aquaplaning when the tyres are in standing water
     float waterGain = 1.0f;          // 0..2: strength of the splash thump, the wading rumble and the kick on entry
     int   fxWeight = 1;              // weight transfer: RBR's steering force follows the weight on the front tyres and across the car (effects/weight_transfer.hpp)
-    float weightLight = 1.0f;        // 0..2: 1 = the steering loses force in proportion to the front load lost under acceleration (never more than 60%); 0 = off
+    float weightLight = 1.25f;       // 0..2: 1 = the steering loses force in proportion to the front load lost under acceleration (never more than 60%); 0 = off
     float weightHeavy = 0.0f;        // 0..2: 1 = the steering gains force in proportion to the front load gained under braking (0 = off: RBR already makes it heavy)
-    float weightCorner = 1.0f;       // 0..2: 1 = up to 25% more force from cornering load and up to 35% more while the load swings across (never more than 50% together)
+    float weightCorner = 1.25f;      // 0..2: 1 = up to 25% more force from cornering load and up to 35% more while the load swings across (never more than 50% together)
     float waterHeavy = 0.6f;         // 0..2: how much heavier the steering gets while the front tyres push through water (0 = off, 1 = double RBR's force)
     float lockLight = 1.0f;          // 0..2: how far RBR's force lightens while the front tyres are locked (0 = off, 1 = by half when both are fully locked)
     int   fxCrash = 1;               // a jolt on RBR's own force when the car hits something
@@ -34,9 +32,7 @@ struct Config {
     float crashAdd = 0.15f;          // 0..1: the minimum extra push of a full-strength crash, a share of full torque
     float maxForceMul = ForceScale::kDefaultCap;   // 1..4: no combination of boosts ever scales RBR's force by more than this
     int   fxAudio = 0;               // dynamic audio (settings in the [Audio] section of ForceFX.ini); off until switched on
-    float audioDebris = 1.0f;        // 0..4 live multiplier on the stone / debris sounds (on top of StoneLevel in [Audio] of ForceFX.ini)
-    float audioImpact = 1.0f;        // 0..4 live multiplier on impacts and landings (on top of EventLevel)
-    float audioSusp = 1.0f;          // 0..4 live multiplier on suspension creaks and bottoming out (on top of SqueakLevel / BottomOutLevel)
+    float audioVolume = 1.0f;        // 0..2 the one loudness control of the plugin's audio (the balance between the sounds is fixed inside)
     int   fxCamera = 0;              // head movement in the cockpit camera (settings in the [Camera...] sections of ForceFX.ini)
     int   fxWindscreen = 0;          // rain, snow and mud on the windscreen; off by default. Its hooks are installed at startup, so switching it on needs a restart
 
@@ -123,8 +119,6 @@ inline Telem::Layout LayoutFromConfig(const Config& c) {
 
 // Pulls every setting back into its safe range. Runs after the ini is read and after every menu edit.
 inline void ClampConfig(Config& c) {
-    c.telemetrySource = std::max(0, std::min(c.telemetrySource, 2));
-    c.udpPort = std::max(0, std::min(c.udpPort, 65535));
     c.minPacket = std::max(64, std::min(c.minPacket, 1024));
     c.cylinders = std::max(1, std::min(c.cylinders, 16));
     c.engineMaxMag = std::max(0, std::min(c.engineMaxMag, 10000));
@@ -141,7 +135,7 @@ inline void ClampConfig(Config& c) {
     c.crashBoost = clampf(c.crashBoost, 0.0f, 3.0f); c.crashAdd = clampf(c.crashAdd, 0.0f, 1.0f);
     c.maxForceMul = ForceScale::Cap(c.maxForceMul);
     c.fxAudio = c.fxAudio ? 1 : 0;
-    c.audioDebris = clampf(c.audioDebris, 0.0f, 4.0f); c.audioImpact = clampf(c.audioImpact, 0.0f, 4.0f); c.audioSusp = clampf(c.audioSusp, 0.0f, 4.0f);
+    c.audioVolume = clampf(c.audioVolume, 0.0f, 2.0f);
     c.fxCamera = c.fxCamera ? 1 : 0; c.fxWindscreen = c.fxWindscreen ? 1 : 0;
     c.fxWater = c.fxWater ? 1 : 0; c.waterGain = clampf(c.waterGain, 0.0f, 2.0f); c.waterHeavy = clampf(c.waterHeavy, 0.0f, 2.0f);
     c.fxWeight = c.fxWeight ? 1 : 0;

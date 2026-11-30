@@ -102,6 +102,7 @@ struct Synth {
     WeightTransfer::Tracker weight; WeightTransfer::Out wt;   // where the weight is: along the car (acceleration, braking) and across it (corners)
     double wtLogT = -10.0, wtLogSideT = -10.0; int wtLogN = 0, wtLogSideN = 0;   // when the last weight-transfer line was logged (front, side), and how many were
     bool wtWasRest = false; int wtRestLogs = 0;            // the standing front share was known on the last step, and how many times it was logged
+    float waterImm[4] = {0, 0, 0, 0};   // each tyre's share in the water, 0..1 (for the wading sound)
     unsigned waterEvents = 0; float waterEntry = 0.0f; int waterEntryTyre = -1; bool waterEntryIn = false;   // goes up for every splash; strength, tyre and whether it was going in (not out) for the last one (for sound and glass)
 
     // The targets of the two engine sines (the strength each should reach), before the smoothing in Finish.
@@ -167,15 +168,20 @@ struct Synth {
 
     void StepWater(const Config& c, const Signals& s, float dt) {
         // ---------------- WATER: which tyres are in standing water decides the splash on entry, the wading rumble and the planing.
-        // Only the ground the surface scan found counts (Water_Surface and the ids in WaterIds=), so wet tarmac is left to the road feel.
+        // Only the ground the surface scan found counts: Water_Surface and the ids in WaterIds=, or ground that is much wetter than the ground
+        // the tyre was just on (a ford). Ground that was wet from the start is left to the road feel.
         {
             Water::In wi;
-            for (int w = 0; w < 4; ++w) wi.depth[w] = c.fxWater ? Water::DepthOfId(s.mat[w]) : 0.0f;
+            for (int w = 0; w < 4; ++w) {
+                wi.depth[w] = c.fxWater ? Water::DepthOfId(s.mat[w]) : 0.0f;
+                wi.wet[w] = (c.fxWater && s.mat[w] >= 0) ? Water::WetnessOfId(s.mat[w]) : -1.0f;   // unknown ground: nothing learned, a ford stays a ford
+            }
             wi.speed = s.speed; wi.maxSpeed = c.maxSpeed; wi.airborne = s.airborne;
             if (s.evtSeq != 0) { wi.landed = s.evtSeq != waterSeenEvt; wi.landSev = s.evtSev; waterSeenEvt = s.evtSeq; }   // no telemetry reads as sequence 0: not a landing
             if (!c.fxWater) { water.Reset(); wout = Water::Out(); }   // off: forget everything, so switching it on in the middle of a ford is not a splash
             else wout = water.Update(wi, dt);
-            if (wout.entry > 0.0f) { waterEntry = wout.entry; waterEntryTyre = wout.entryTyre; waterEntryIn = wout.entryTyre >= 0 && wi.depth[wout.entryTyre] >= 0.5f; ++waterEvents; }
+            for (int w = 0; w < 4; ++w) waterImm[w] = c.fxWater ? wout.immersion[w] : 0.0f;
+            if (wout.entry > 0.0f) { waterEntry = wout.entry; waterEntryTyre = wout.entryTyre; waterEntryIn = wout.entryIn; ++waterEvents; }
         }
     }
 
@@ -188,7 +194,7 @@ struct Synth {
         wi.throttle = s.throttle; wi.brake = s.brake; wi.speed = s.ground > 0.0f ? s.ground : s.speed;
         wi.airborne = s.airborne; wi.accMag = s.accMag; wi.accOk = s.accOk; wi.latG = s.latG; wi.latOk = s.accOk;
         if (!c.fxWeight && !c.fxBrake) { weight.Reset(); wt = WeightTransfer::Out(); }
-        else wt = weight.Update(wi, dt);
+        else wt = weight.Update(wi, dt, WeightFeel(c));
         if (!c.fxWeight) return;
         if (wt.fromRest && !wtWasRest && wtRestLogs < 10) {   // the car stood still long enough: say what it read, so a start on a slope shows in the log
             ++wtRestLogs;

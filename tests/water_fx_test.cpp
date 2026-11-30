@@ -10,14 +10,14 @@
 #include "tests/mini_test.hpp"
 
 // Runs the tracker for `secs` seconds at 100 Hz with the given tyres in water; returns the hardest output seen of each kind.
-struct Run { float maxSplash = 0, maxSlosh = 0, maxKick = 0, maxHeavy = 0; int events = 0; float lastEntry = 0; Water::Out last; };
+struct Run { float maxSplash = 0, maxSlosh = 0, maxKick = 0, maxHeavy = 0; int events = 0, ins = 0, outs = 0; float lastEntry = 0; Water::Out last; };
 static Run run(Water::Tracker& t, Water::In in, float secs, Run r = Run()) {
     for (int i = 0; i < (int)(secs * 100); ++i) {
         const Water::Out o = t.Update(in, 0.01f);
         r.maxSplash = std::max(r.maxSplash, std::max(o.splash[0], o.splash[1]));
         r.maxSlosh = std::max(r.maxSlosh, std::max(o.slosh[0], o.slosh[1]));
         r.maxKick = std::max(r.maxKick, o.kick); r.maxHeavy = std::max(r.maxHeavy, o.heavy);
-        if (o.entry > 0) { ++r.events; r.lastEntry = o.entry; }
+        if (o.entry > 0) { ++r.events; r.lastEntry = o.entry; if (o.entryIn) ++r.ins; else ++r.outs; }
         r.last = o;
     }
     return r;
@@ -255,6 +255,78 @@ TEST(reset_forgets_everything) {
     t.Reset();
     const Run r = run(t, wet(30, true, true, true, true), 0.5f);      // looks like the first reading again: no entry event
     CHECK(r.events == 0);
+}
+
+// ---- the wetness jump: dry or damp ground into wet ground is a ford
+static Water::In ground(float speed, float fl, float fr, float rl, float rr) { Water::In in; in.speed = speed; in.wet[0] = fl; in.wet[1] = fr; in.wet[2] = rl; in.wet[3] = rr; return in; }
+
+TEST(wetness_comes_from_the_games_water_factor) {
+    CHECK(Water::WetnessOfId(157) == 1.0f);                                        // Water_Surface
+    CHECK(Water::WetnessOfId(3) == 1.0f && Water::WetnessOfId(39) == 1.0f);        // wet gravel, wet tarmac
+    CHECK(Water::WetnessOfId(2) == 0.5f && Water::WetnessOfId(38) == 0.5f);        // damp ones
+    CHECK(Water::WetnessOfId(1) == 0.0f && Water::WetnessOfId(37) == 0.0f && Water::WetnessOfId(0) == 0.0f);   // dry
+    CHECK(Water::WetnessOfId(-1) == 0.0f && Water::WetnessOfId(300) == 0.0f);
+}
+
+TEST(dry_ground_into_wet_ground_is_a_ford) {
+    Water::Tracker t;
+    run(t, ground(30, 0, 0, 0, 0), 0.5f);
+    Run r = run(t, ground(30, 1, 1, 0, 0), 0.02f);                                // both front tyres onto wet ground at 108 km/h
+    CHECK(r.ins >= 1 && r.lastEntry > 0.5f);
+    r = run(t, ground(30, 1, 1, 1, 1), 1.0f, r);
+    CHECK(r.maxHeavy > 0.3f && r.maxSlosh > 0.05f);                               // heavy steering and wading while on it
+}
+
+TEST(damp_ground_into_wet_ground_is_a_ford_too) {
+    Water::Tracker t;
+    run(t, ground(25, 0.5f, 0.5f, 0.5f, 0.5f), 0.5f);
+    const Run r = run(t, ground(25, 1, 1, 1, 1), 0.02f);
+    CHECK(r.ins >= 1);
+}
+
+TEST(ground_that_is_wet_from_the_start_is_not_a_ford) {
+    Water::Tracker t;
+    const Run r = run(t, ground(35, 1, 1, 1, 1), 3.0f);                           // a rain stage: wet from the first reading
+    CHECK(r.events == 0 && r.maxSplash == 0.0f && r.maxSlosh == 0.0f && r.maxHeavy == 0.0f);
+}
+
+TEST(leaving_the_wet_ground_ends_the_ford_with_an_exit_splash) {
+    Water::Tracker t;
+    run(t, ground(30, 0, 0, 0, 0), 0.3f);
+    run(t, ground(30, 1, 1, 1, 1), 1.0f);
+    Run r = run(t, ground(30, 0, 0, 0, 0), 0.02f);
+    CHECK(r.outs >= 1 && r.ins == 0);
+    r = run(t, ground(30, 0, 0, 0, 0), 2.0f);
+    CHECK(r.last.heavy < 0.01f && r.last.slosh[0] < 0.01f);
+}
+
+TEST(unknown_ground_neither_starts_nor_ends_a_ford) {
+    Water::Tracker t;
+    run(t, ground(30, 0, 0, 0, 0), 0.3f);
+    run(t, ground(30, 1, 1, 1, 1), 0.5f);
+    const Run r = run(t, ground(30, -1, -1, -1, -1), 1.0f);                       // the reader lost the ground for a moment
+    CHECK(r.events == 0 && r.last.heavy > 0.3f);
+    // and a first reading after unknown ground that is wet from the start is not a ford either
+    Water::Tracker u;
+    run(u, ground(30, -1, -1, -1, -1), 0.5f);
+    const Run r2 = run(u, ground(30, 1, 1, 1, 1), 1.0f);
+    CHECK(r2.events == 0);
+}
+
+TEST(a_ford_is_a_little_shallower_than_standing_water) {
+    Water::Tracker a, b;
+    run(a, ground(30, 0, 0, 0, 0), 0.3f); run(b, dry(30), 0.3f);
+    const Run ford = run(a, ground(30, 1, 1, 0, 0), 0.02f);
+    const Run lake = run(b, wet(30, true, true, false, false), 0.02f);
+    CHECK(ford.lastEntry > 0.0f && ford.lastEntry <= lake.lastEntry);
+}
+
+TEST(a_wet_reading_never_makes_nan) {
+    Water::Tracker t;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    run(t, ground(30, nan, 0, 0, 0), 0.2f);
+    const Run r = run(t, ground(30, 1, nan, 1, 0), 0.5f);
+    CHECK(std::isfinite(r.last.heavy) && std::isfinite(r.last.kick) && std::isfinite(r.last.splash[0]));
 }
 
 int main() { return mini::RunAll(); }

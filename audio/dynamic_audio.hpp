@@ -135,23 +135,44 @@ public:
         if (s_) remakeController();
     }
 
-    // Live debris and impact multipliers from the menu (1 = as set in [Audio] of ForceFX.ini). Safe from any thread.
-    void setLevels(float debris, float impacts, float suspension) {
-        liveDebris_ = debris; liveImpacts_ = impacts; liveSusp_ = suspension;
+    // The one loudness control, from the menu (1 = as balanced inside the plugin): the output gain, applied last. Safe from any thread.
+    void setVolume(float volume) {
+        liveVolume_ = volume;
         std::lock_guard<std::mutex> lk(mu_);
-        if (s_) s_->sink->setLiveLevels(debris, impacts, suspension);
+        if (s_) s_->mixer->total = s_->settings.totalGain * volume;
     }
 
     // A tyre hit (or left) standing water: plays the splash, panned to that tyre, louder and lower the harder it hit (0..1).
+    // The splash is a short burst that has to stand out over the engine and the road in the cockpit, so it is played above the other one-shots.
     // Safe to call from any thread.
     void splash(float strength, int tyre) {
-        if (state_.load() != Running) return;
+        if (state_.load() != Running) { if (splashLogs_++ < 20) log("Dynamic audio: splash asked for but the audio is not running"); return; }
         std::lock_guard<std::mutex> lk(mu_);
         if (!s_) return;
         const float k = strength > 0.0f ? (strength < 1.0f ? strength : 1.0f) : 0.0f;
         const int w = tyre >= 0 && tyre < 4 ? tyre : 0;
-        float l, r; panGains(kWheelPan[w], (0.30f + 0.70f * k) * kWheelScale[w], l, r);
+        float l, r; panGains(kWheelPan[w], kSplashGain * (0.30f + 0.70f * k) * kWheelScale[w], l, r);
         s_->sink->trigger(SoundEvent::Splash, 0, l, r, 1.15f - 0.30f * k);
+        if (splashLogs_++ < 20) {
+            const SoundBank::Variants* v = s_->bank->get("water_splash");
+            log("Dynamic audio: splash, strength " + std::to_string(k).substr(0, 4) + ", tyre " + std::to_string(w) + ", gains " + std::to_string(l).substr(0, 4) + "/" + std::to_string(r).substr(0, 4) +
+                ", " + std::to_string(v ? v->size() : 0) + " splash sounds in the bank, " + std::to_string(s_->mixer->activeShots()) + " one-shots playing, event level " + std::to_string(s_->settings.eventLevel).substr(0, 4));
+        }
+    }
+
+    // The rolling sound of tyres running through water: each tyre's share in the water (0..1, from the water effect) and the speed. Call it every frame.
+    // It follows the water the tyre is in, so a ford made of wet gravel sounds like water too, not only the Water_Surface material. Safe to call from any thread.
+    void wading(const float immersion[4], float kmh) {
+        if (state_.load() != Running) return;
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!s_) return;
+        const float v = kmh > 0.0f ? (kmh < 70.0f ? kmh / 70.0f : 1.0f) : 0.0f;            // quiet when crawling, full from about 70 km/h
+        const float rate = 0.80f + 0.35f * (kmh > 0.0f ? (kmh < 120.0f ? kmh / 120.0f : 1.0f) : 0.0f);
+        for (int w = 0; w < 4; ++w) {
+            const float im = immersion[w] > 0.0f ? (immersion[w] < 1.0f ? immersion[w] : 1.0f) : 0.0f;
+            float l, r; panGains(kWheelPan[w], kWadeGain * im * (0.25f + 0.75f * v) * kWheelScale[w], l, r);
+            s_->sink->setWading(w, im > 0.0f ? l : 0.0f, im > 0.0f ? r : 0.0f, rate);
+        }
     }
 
     // Units of the telemetry speed field, from SpeedIsKph in [ForceFX]: one setting for the whole plugin.
@@ -201,7 +222,6 @@ private:
         std::unique_ptr<SoundSetMap> sets;
         std::unique_ptr<MixerSink> sink;
         std::unique_ptr<AudioController> controller;
-        std::vector<float> beep;
         WaveOutPlayer player;
     };
 
@@ -221,7 +241,7 @@ private:
         st.drivetrain = drive_.load(); st.wheelbase = wheelbase_.load(); st.cgToFront = cgToFront_.load(); st.trackWidth = trackWidth_.load();
     }
     std::atomic<bool> speedKph_{true};
-    std::atomic<float> liveDebris_{1.0f}, liveImpacts_{1.0f}, liveSusp_{1.0f};
+    std::atomic<float> liveVolume_{1.0f};
     int lastCamType_ = -2;
     std::atomic<long long> lastFrameNs_{0};
     long long nextDebugNs_ = 0;
@@ -244,6 +264,9 @@ private:
     long long frames_ = 0;
 
     void log(const std::string& s) { if (hooks_.log) hooks_.log(s); }
+    static constexpr float kSplashGain = 1.0f;    // the splash against the other one-shots (the cabin already lets it through)
+    static constexpr float kWadeGain = 0.35f;     // the rolling water sound of one tyre in the water, at full speed (about 1.4 x the rolling noise on gravel)
+    std::atomic<int> splashLogs_{0};
 
     void teardown() {
         std::unique_ptr<Session> old;
@@ -291,13 +314,11 @@ private:
 
             s->mixer.reset(new Mixer());
             s->mixer->master = st.masterVolume;
-            s->mixer->total = st.totalGain;
-            s->mixer->cabin.configure(true, cabin::kLowpassHz, cabin::kBassDb, cabin::kReverb, cabin::kBoomDb);
-            s->mixer->cabin.setTrim(cabin::kTrim);
+            s->mixer->total = st.totalGain * liveVolume_.load();
+            s->mixer->cabin.configure(true);                  // the cabin of a rally car (cabin::Race): see cabin_dsp.hpp
             s->matTable.loadOverrides(dataDir + "materials.csv");
             s->sets.reset(new SoundSetMap(*s->bank, s->matTable, st));
             s->sink.reset(new MixerSink(*s->mixer, *s->bank, st, s->sets.get()));
-            s->sink->setLiveLevels(liveDebris_.load(), liveImpacts_.load(), liveSusp_.load());
             s->controller.reset(new AudioController(st, *s->sink));
             s->controller->setSurfaceMemory(&mem_);
             s->controller->materials().loadOverrides(dataDir + "materials.csv");
@@ -311,21 +332,12 @@ private:
                 loading_ = false;
                 return;
             }
-            if (st.startupBeep) {                                      // half a second at 440 Hz: if you hear it, the output works
-                s->beep.assign((size_t)(kSampleRate / 2), 0.0f);
-                for (size_t i = 0; i < s->beep.size(); ++i) {
-                    const double t = (double)i / kSampleRate, env = std::min(1.0, std::min(t / 0.02, (0.5 - t) / 0.05));
-                    s->beep[i] = (float)(0.5 * env * std::sin(2.0 * 3.14159265358979 * 440.0 * t));
-                }
-                s->mixer->playOneShot(&s->beep, 1.0f, 1.0f, 1.0f);
-            }
             {
                 std::string labels;
                 for (int i = 0; i < s->sets->count() && i < 8; ++i) labels += (i ? ", " : "") + s->sets->info(i).label;
                 log("Dynamic audio: " + std::to_string(s->sets->count()) + " sound sets (" + labels + (s->sets->count() > 8 ? ", ..." : "") + ")");
                 std::lock_guard<std::mutex> lk(mu_);
                 setsText_ = std::to_string(s->sets->count()) + " sound sets from " + std::to_string(s->bank->fileCount) + " files";
-                s->sink->setLiveLevels(liveDebris_.load(), liveImpacts_.load(), liveSusp_.load());
                 s_ = std::move(s);
                 crashesLogged_ = 0;
             }

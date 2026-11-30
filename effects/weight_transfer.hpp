@@ -16,6 +16,10 @@
 //                   crosses the car. Detected as the quick average of the side load having the opposite sign to the slow one.
 //   Trail braking is both at once: the front is loaded by the braking and the outside by the corner, and the two multiply.
 //
+// A HEAVY CAR REACTS LATER: how fast each effect builds and eases out follows the car's WeightFeel (the per-car value that already sets the landing thump
+//   and the road decay): a heavy car builds the lightness, the swell and the surge slower and lets go slower, a light one reacts quickly (see InertiaScale).
+//   Only the timing changes, never how strong an effect is, and the filters that read the strut forces and the sideways acceleration are the same for every car.
+//
 // Everything is learned from the telemetry, nothing from the pedals:
 //   - "Normal" is the front share with the car standing still, which it does on the start line before every stage, so it is known from the first moment
 //     of the launch. It is refreshed whenever the car stands still at idle and ignored while the engine is being revved (the car squats), so it is never
@@ -56,6 +60,13 @@ inline float gain(float g) { return std::isfinite(g) && g > 0.0f ? (g > 2.0f ? 2
 inline float pos(float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; }
 }  // namespace detail
 
+// How much slower (above 1) or quicker (below 1) a car's weight effects build and ease out, from its WeightFeel (0.5 .. 2, 1 = average, anything else clamped).
+// Linear and bounded: 0.5 -> x0.70, 1.0 -> x1.00, 1.2 -> x1.12, 1.45 -> x1.27, 2.0 -> x1.60.
+inline float InertiaScale(float weightFeel) {
+    const float w = std::isfinite(weightFeel) ? std::min(2.0f, std::max(0.5f, weightFeel)) : 1.0f;
+    return 1.0f + 0.6f * (w - 1.0f);
+}
+
 struct In {
     float wload[4] = {0.25f, 0.25f, 0.25f, 0.25f};   // the share of the car's weight on each tyre (FL, FR, RL, RR), summing to 1
     float throttle = 0.0f, brake = 0.0f;
@@ -93,9 +104,10 @@ public:
 
     void Reset() { *this = Tracker(); }
 
-    Out Update(const In& in, float dt) {
+    Out Update(const In& in, float dt, float weightFeel = 1.0f) {
         using namespace detail;
         Out o;
+        const float k = InertiaScale(weightFeel);     // the car's inertia: scales how fast the effects build and ease out
         if (!std::isfinite(dt) || dt <= 0.0f) dt = 0.01f;
         if (dt > 0.1f) dt = 0.1f;
         const float front = in.wload[0] + in.wload[1];
@@ -143,8 +155,8 @@ public:
             tLight = std::min(kMaxCut, std::max(0.0f, -x - kDeadband)) * gateAccel * (1.0f - air);
             tHeavy = std::min(kMaxHeavy, std::max(0.0f, x - kDeadband)) * gateBrake * (1.0f - air);
         }
-        light_ += (tLight - light_) * alphaFor(dt, tLight > light_ ? 0.07f : 0.25f - 0.20f * air);   // in the air it lets go quickly
-        heavy_ += (tHeavy - heavy_) * alphaFor(dt, tHeavy > heavy_ ? 0.07f : 0.25f - 0.20f * air);
+        light_ += (tLight - light_) * alphaFor(dt, k * (tLight > light_ ? 0.07f : 0.25f - 0.20f * air));   // in the air it lets go quickly
+        heavy_ += (tHeavy - heavy_) * alphaFor(dt, k * (tHeavy > heavy_ ? 0.07f : 0.25f - 0.20f * air));
         if (!(light_ > 0.0f)) light_ = 0.0f;
         if (!(heavy_ > 0.0f)) heavy_ = 0.0f;
         o.light = light_; o.heavy = heavy_;
@@ -170,8 +182,8 @@ public:
         const float swellT = smooth01(0.05f, 0.45f, std::fabs(fast_)) * gate;
         const float cross = std::sqrt(std::max(0.0f, -fast_ * slow_));      // > 0 only while the quick and the slow average disagree in sign
         const float surgeT = smooth01(0.03f, 0.18f, cross) * gate;
-        swell_ += (swellT - swell_) * alphaFor(dt, swellT > swell_ ? 0.10f : 0.20f);   // follows the body roll, a little behind the steering
-        surge_ += (surgeT - surge_) * alphaFor(dt, surgeT > surge_ ? 0.05f : 0.15f);
+        swell_ += (swellT - swell_) * alphaFor(dt, k * (swellT > swell_ ? 0.10f : 0.20f));   // follows the body roll, a little behind the steering
+        surge_ += (surgeT - surge_) * alphaFor(dt, k * (surgeT > surge_ ? 0.05f : 0.15f));
         o.swell = swell_; o.surge = surge_;
         return o;
     }

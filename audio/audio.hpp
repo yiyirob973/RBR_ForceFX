@@ -17,10 +17,10 @@
 #include <vector>
 #include "core.hpp"
 #include "cabin.hpp"
+#include "cabin_dsp.hpp"
 
 namespace ffx {
 
-constexpr int kSampleRate = 44100;
 
 // Loads a WAV (PCM 8/16/24/32-bit or float32, any channel count, any rate) as mono float at `rate`.
 inline bool loadWav(const std::string& path, int rate, std::vector<float>& out, std::string& err) {
@@ -163,86 +163,6 @@ private:
     std::map<std::string, Variants> map_;
 };
 
-// What the car's interior does to the sound: tyre noise arrives muffled and bassy, through floor, seats and bodywork,
-// with short reflections inside the cabin. Low-pass (4th order) + low shelf + the cabin's boxy resonance + a tiny damped comb/all-pass "room".
-// How much of it is heard follows the camera view (setInside): fully in the cockpit, not at all outside, a short crossfade between. See cabin.hpp.
-struct Biquad {
-    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
-    float process(float x) { float y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y; }
-    void set(double B0, double B1, double B2, double A0, double A1, double A2) {
-        b0 = (float)(B0 / A0); b1 = (float)(B1 / A0); b2 = (float)(B2 / A0); a1 = (float)(A1 / A0); a2 = (float)(A2 / A0);
-    }
-    void lowpass(double fc, double q) {
-        double w = 2 * 3.14159265358979 * fc / kSampleRate, c = std::cos(w), al = std::sin(w) / (2 * q);
-        set((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al);
-    }
-    void peak(double fc, double gainDb, double q) {
-        double A = std::pow(10.0, gainDb / 40), w = 2 * 3.14159265358979 * fc / kSampleRate, c = std::cos(w), al = std::sin(w) / (2 * q);
-        set(1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A);
-    }
-    void lowShelf(double fc, double gainDb) {
-        double A = std::pow(10.0, gainDb / 40), w = 2 * 3.14159265358979 * fc / kSampleRate, c = std::cos(w);
-        double al = std::sin(w) / 2 * std::sqrt(2.0), sa = 2 * std::sqrt(A) * al;
-        set(A * ((A + 1) - (A - 1) * c + sa), 2 * A * ((A - 1) - (A + 1) * c), A * ((A + 1) - (A - 1) * c - sa),
-            (A + 1) + (A - 1) * c + sa, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - sa);
-    }
-};
-struct Comb {
-    std::vector<float> buf; size_t i = 0; float fb = 0.34f, damp = 0.35f, lp = 0;
-    void init(double ms, float feedback) { buf.assign((size_t)(ms * 0.001 * kSampleRate) + 1, 0.0f); i = 0; fb = feedback; lp = 0; }
-    float process(float x) { float y = buf[i]; lp = y * (1 - damp) + lp * damp; buf[i] = x + lp * fb; if (++i >= buf.size()) i = 0; return y; }
-};
-struct Allpass {
-    std::vector<float> buf; size_t i = 0;
-    void init(double ms) { buf.assign((size_t)(ms * 0.001 * kSampleRate) + 1, 0.0f); i = 0; }
-    float process(float x) { float b = buf[i]; buf[i] = x + b * 0.5f; if (++i >= buf.size()) i = 0; return b - x; }
-};
-class CabinFilter {
-public:
-    bool enabled = false;
-    void configure(bool on, double lowpassHz, double bassDb, double reverb, double boomDb = 0.0) {
-        enabled = on; wet_ = (float)std::min(std::max(reverb, 0.0), 0.8);
-        for (int c = 0; c < 2; ++c) {
-            lp1_[c].lowpass(std::max(lowpassHz, 500.0), 0.5412); lp2_[c].lowpass(std::max(lowpassHz, 500.0), 1.3066);
-            shelf_[c].lowShelf(250.0, bassDb);
-            boom_[c].peak(140.0, boomDb, 1.1);
-            const double d[2][3] = {{9.7, 13.1, 16.9}, {10.7, 14.3, 18.1}};   // slightly different per ear: a little width
-            for (int k = 0; k < 3; ++k) comb_[c][k].init(d[c][k], 0.34f);
-            ap_[c].init(3.1 + c * 0.7);
-        }
-    }
-    // How inside the car the listener is, 0..1 (the camera view): 0 leaves the sound alone, 1 is the full cabin. Safe from any thread.
-    void setInside(float a) { target_ = std::min(1.0f, std::max(0.0f, std::isfinite(a) ? a : 1.0f)); }
-    float inside() const { return amt_; }
-    void process(float* out, int frames) {
-        if (!enabled) return;
-        const float tgt = target_.load();
-        if (amt_ <= 0.0005f && tgt <= 0.0005f) { amt_ = 0.0f; return; }          // outside the car: the sound is left alone
-        const float k = 1.0f - std::exp(-1.0f / (0.12f * (float)kSampleRate));    // a camera switch crossfades over about a third of a second
-        for (int i = 0; i < frames; ++i) {
-            amt_ += (tgt - amt_) * k;
-            float dry[2], x[2] = {out[2 * i], out[2 * i + 1]};
-            for (int c = 0; c < 2; ++c) dry[c] = lp2_[c].process(lp1_[c].process(boom_[c].process(shelf_[c].process(x[c]))));
-            float send = 0.5f * (dry[0] + dry[1]);
-            for (int c = 0; c < 2; ++c) {
-                float r = 0; for (int q = 0; q < 3; ++q) r += comb_[c][q].process(send);
-                r = ap_[c].process(r * 0.33f);
-                const float proc = (dry[c] + wet_ * r) * (float)trim_;
-                out[2 * i + c] = x[c] + (proc - x[c]) * amt_;
-            }
-        }
-    }
-    void setTrim(double t) { trim_ = t; }
-private:
-    float wet_ = 0.2f;
-    double trim_ = 1.0;
-    float amt_ = 1.0f;                       // until the camera view is known the cockpit is assumed
-    std::atomic<float> target_{1.0f};
-    Biquad lp1_[2], lp2_[2], shelf_[2], boom_[2];
-    Comb comb_[2][3];
-    Allpass ap_[2];
-};
-
 struct LoopVoice {
     const SoundBank::Variants* variants = nullptr;
     int variant = 0;
@@ -265,11 +185,18 @@ public:
         voices_.back()->variants = v;
         return voices_.back().get();
     }
-    void playOneShot(const std::vector<float>* data, float gl, float gr, float rate) {
+    // spot: where on the car the hit lands (cabin::Spot), which tunes how it rings; itdMs: the far ear hears it this much later (positive: the
+    // right ear), the cue that puts the hit to one side, besides the level difference.
+    void playOneShot(const std::vector<float>* data, float gl, float gr, float rate, const cabin::Spot& spot = cabin::Spot(), float itdMs = 0.0f) {
         if (!data || data->size() < 2) return;
+        if (!std::isfinite(gl) || !std::isfinite(gr) || !std::isfinite(rate)) return;   // a NaN here would poison the cabin filters for good
+        rate = std::min(8.0f, std::max(0.05f, rate));
+        if (!std::isfinite(itdMs)) itdMs = 0.0f;
+        itdMs = std::min(1.0f, std::max(-1.0f, itdMs));
         std::lock_guard<std::mutex> lock(mu_);
         if (shots_.size() >= 32) shots_.erase(shots_.begin());
-        shots_.push_back({data, 0.0, gl, gr, rate});
+        Shot sh{}; sh.data = data; sh.pos = 0.0; sh.gl = gl; sh.gr = gr; sh.rate = rate; sh.spot = spot; sh.delayL = itdMs < 0.0f ? -itdMs * 0.001f * kSampleRate : 0.0f; sh.delayR = itdMs > 0.0f ? itdMs * 0.001f * kSampleRate : 0.0f;
+        shots_.push_back(sh);
     }
     size_t activeShots() { std::lock_guard<std::mutex> lock(mu_); return shots_.size(); }
 
@@ -285,19 +212,26 @@ public:
     void read(float* out, int frames) {
         std::fill(out, out + 2 * (size_t)frames, 0.0f);
         for (auto& v : voices_) mixLoop(*v, out, frames);
-        mixShots(out, frames);
-        cabin.process(out, frames);
+        for (int i = 0; i < 2 * frames; ++i) if (!std::isfinite(out[i])) out[i] = 0.0f;   // the cabin filters keep whatever they are fed
+        cabin.process(out, frames);                       // the tyre noise reaches the cabin through the air: muffled
+        mixShots(out, frames);                            // stones, impacts, crashes hit the structure: each hit rings the cabin in its own way
         float m = master.load(), t = total.load();
         float pk = 0.0f;
-        for (int i = 0; i < 2 * frames; ++i) { out[i] = std::max(-1.0f, std::min(1.0f, std::tanh(out[i] * m) * t)); pk = std::max(pk, std::fabs(out[i])); }
+        if (!std::isfinite(m)) m = 0.8f;
+        if (!std::isfinite(t)) t = 1.0f;
+        for (int i = 0; i < 2 * frames; ++i) {
+            const float x = std::isfinite(out[i]) ? out[i] : 0.0f;       // std::min(1, NaN) is 1: a full-scale click
+            out[i] = std::max(-1.0f, std::min(1.0f, std::tanh(x * m) * t)); pk = std::max(pk, std::fabs(out[i]));
+        }
         float old = peak_.load();
         while (pk > old && !peak_.compare_exchange_weak(old, pk)) {}
     }
 
 private:
-    struct Shot { const std::vector<float>* data; double pos; float gl, gr, rate; };
+    struct Shot { const std::vector<float>* data = nullptr; double pos = 0.0; float gl = 0.0f, gr = 0.0f, rate = 1.0f; int lane = -1; cabin::Spot spot; float delayL = 0.0f, delayR = 0.0f; };
     std::vector<std::unique_ptr<LoopVoice>> voices_;
     std::vector<Shot> shots_;
+    std::vector<float> lane_[CabinFilter::kLanes];               // the hits of this buffer, one lane for each so each rings the cabin its own way
     std::mutex mu_;
     std::atomic<float> peak_{0.0f};
     std::mt19937 rng_{777};
@@ -307,6 +241,8 @@ private:
     void mixLoop(LoopVoice& v, float* out, int frames) {
         if (!v.variants || v.variants->empty()) return;
         float tl = v.tgtL.load(), tr = v.tgtR.load();
+        if (!std::isfinite(tl)) tl = 0.0f;
+        if (!std::isfinite(tr)) tr = 0.0f;
         bool silentNow = v.curL < 1e-4f && v.curR < 1e-4f;
         if (silentNow && tl < 1e-4f && tr < 1e-4f) { v.curL = v.curR = 0; return; }
         if (silentNow) {   // fading in from silence: new random variant and start point
@@ -325,6 +261,7 @@ private:
         float toneT = std::min(1.0f, std::max(-1.0f, v.toneSet.load() + v.toneDyn.load()));
         float tc = v.toneCur, lps = v.lpState;
         double pos = v.pos; float rateT = v.rate.load();
+        if (!std::isfinite(rateT)) rateT = 1.0f;
         float cl = v.curL, cr = v.curR, rc = v.rateCur;
         for (int i = 0; i < frames; ++i) {
             size_t i0 = (size_t)pos, i1 = i0 + 1 >= n ? 0 : i0 + 1;
@@ -345,19 +282,31 @@ private:
     }
 
     void mixShots(float* out, int frames) {
+        constexpr int L = CabinFilter::kLanes;
+        float* lanes[L]; uint32_t seed[L] = {}; bool wrote[L] = {}; cabin::Spot spots[L];
+        for (int l = 0; l < L; ++l) {
+            if (lane_[l].size() < 2 * (size_t)frames) lane_[l].assign(2 * (size_t)frames, 0.0f);
+            std::fill(lane_[l].begin(), lane_[l].begin() + 2 * (size_t)frames, 0.0f); lanes[l] = lane_[l].data();
+        }
+        {   // the lock is only held while the shots are mixed: playOneShot (the game's thread) must never wait for the cabin DSP below
         std::lock_guard<std::mutex> lock(mu_);
         for (size_t k = shots_.size(); k-- > 0;) {
             Shot& sh = shots_[k];
+            if (sh.lane < 0) { sh.lane = cabin.pickLane(); seed[sh.lane] = cabin.nextSeed(); spots[sh.lane] = sh.spot; }     // a new hit: its own lane, tuned at random and by where it landed
+            float* dst = lanes[sh.lane]; wrote[sh.lane] = true;
             size_t n = sh.data->size(); double pos = sh.pos;
+            const std::vector<float>& d = *sh.data;
+            auto at = [&d, n](double p) { if (p < 0.0 || p >= (double)n - 1) return 0.0f; const size_t i0 = (size_t)p; return d[i0] + (d[i0 + 1] - d[i0]) * (float)(p - i0); };
+            const double dl = sh.delayL * sh.rate, dr = sh.delayR * sh.rate;                 // the far ear hears the same sound a fraction of a ms later
             for (int i = 0; i < frames && pos < (double)n - 1; ++i) {
-                size_t i0 = (size_t)pos;
-                float s = (*sh.data)[i0] + ((*sh.data)[i0 + 1] - (*sh.data)[i0]) * (float)(pos - i0);
-                out[2 * i] += s * sh.gl; out[2 * i + 1] += s * sh.gr;
+                dst[2 * i] += at(pos - dl) * sh.gl; dst[2 * i + 1] += at(pos - dr) * sh.gr;
                 pos += sh.rate;
             }
             sh.pos = pos;
             if (pos >= (double)n - 1) shots_.erase(shots_.begin() + k);
         }
+        }
+        cabin.processLanes(lanes, seed, wrote, frames, out, spots);
     }
 };
 
@@ -462,6 +411,9 @@ public:
                 wheel_[w].back()->toneSet = t; slide_[w].back()->toneSet = t; squeal_[w].back()->toneSet = 0.3f * t;
             }
         rumble_ = mixer.addVoice(bank.get("debris_rumble"));
+        // The water rolling sound for each tyre, on its own voices: it follows the water the tyre is in (see DynamicAudio::wading), not the material name.
+        const SoundBank::Variants* wl = bank.get("water_loop"); if (!wl) wl = bank.get("water_surface_loop");
+        for (int w = 0; w < 4; ++w) { wade_[w] = mixer.addVoice(wl); wade_[w]->toneSet = -0.8f; }
     }
     const ISoundSets* soundSets() const override { return map_; }
 
@@ -473,9 +425,16 @@ public:
     }
     void setInside(float a) override { mixer_.cabin.setInside(a); }
     void setSlideLoop(int w, int i, float gl, float gr, float rate) override { set(slide_[w], i, gl, gr, rate); }
+    void setWading(int w, float gl, float gr, float rate) override {
+        if (w < 0 || w > 3 || !wade_[w]) return;
+        wade_[w]->tgtL = gl; wade_[w]->tgtR = gr; wade_[w]->rate = rate;
+    }
     void setSquealLoop(int w, int i, float gl, float gr, float rate) override { set(squeal_[w], i, gl, gr, rate); }
     void setRumble(float gl, float gr) override { rumble_->tgtL = gl * rumbleLevel_; rumble_->tgtR = gr * rumbleLevel_; rumble_->rate = 1.f; }
-    void trigger(SoundEvent kind, int i, float gl, float gr, float rate) override {
+    void trigger(SoundEvent kind, int i, float gl, float gr, float rate) override { triggerAt(kind, i, gl, gr, rate, -1); }
+    // wheel: the tyre the sound comes from (0 FL, 1 FR, 2 RL, 3 RR), -1 if not known. A stone lands somewhere on the car (the arch, the floor, a sill,
+    // the boot, the glass): where decides its tone and which side it is heard from, so the pan the caller worked out is replaced by the spot's.
+    void triggerAt(SoundEvent kind, int i, float gl, float gr, float rate, int wheel) override {
         if (i < 0 || i >= map_->count()) return;
         const std::string& hit = map_->info(i).hit;
         const SoundBank::Variants* v = nullptr;
@@ -498,21 +457,32 @@ public:
         if (!v || v->empty()) return;
         float g;
         switch (kind) {
-            case SoundEvent::StoneHit: g = stoneLevel_ * liveStone_.load(); break;
-            case SoundEvent::SuspSqueak: g = squeakLevel_ * liveSusp_.load(); break;
-            case SoundEvent::SuspBottom: g = bottomLevel_ * liveSusp_.load(); break;
+            case SoundEvent::StoneHit: g = stoneLevel_; break;
+            case SoundEvent::SuspSqueak: g = squeakLevel_; break;
+            case SoundEvent::SuspBottom: g = bottomLevel_; break;
             case SoundEvent::CrashLight: case SoundEvent::CrashMedium: case SoundEvent::CrashHeavy: case SoundEvent::CrashMetal:
-            case SoundEvent::CrashCrumple: case SoundEvent::CrashBranch: case SoundEvent::CrashGlass: g = crashLevel_ * liveImpact_.load(); break;
-            default: g = eventLevel_ * liveImpact_.load(); break;
+            case SoundEvent::CrashCrumple: case SoundEvent::CrashBranch: case SoundEvent::CrashGlass: g = crashLevel_; break;
+            default: g = eventLevel_; break;
         }
-        mixer_.playOneShot(&(*v)[rng_() % v->size()], gl * g, gr * g, rate);
+        // No two hits are the same: a little random pitch and level on stones and the suspension, the sounds that come in numbers.
+        auto u = [this]() { return (float)(rng_() / (double)rng_.max()) * 2.0f - 1.0f; };
+        float jr = 0.0f, jg = 0.0f;
+        if (kind == SoundEvent::StoneHit) { jr = 0.08f * u(); jg = 0.20f * u(); }
+        else if (kind == SoundEvent::SuspSqueak || kind == SoundEvent::SuspBottom) { jr = 0.05f * u(); jg = 0.10f * u(); }
+        cabin::Spot spot; float itd = 0.0f;
+        if (kind == SoundEvent::StoneHit && wheel >= 0 && wheel < 4) {
+            const float mag = std::sqrt(gl * gl + gr * gr);                                   // the level the caller chose, without its pan
+            const cabin::StonePick pk = cabin::PickStoneSpot(wheel, u() * 0.5 + 0.5, u() * 0.5 + 0.5, u() * 0.5 + 0.5);
+            panGains(pk.pan, mag * pk.gain, gl, gr);
+            spot = pk.spot; itd = pk.itdMs;
+        }
+        mixer_.playOneShot(&(*v)[rng_() % v->size()], gl * g * (1.0f + jg), gr * g * (1.0f + jg), rate * (1.0f + jr), spot, itd);
     }
-    // Live multipliers from the in-game menu, applied on top of StoneLevel / EventLevel. Safe to call from any thread.
-    void setLiveLevels(float stones, float impacts, float suspension = 1.0f) { liveStone_ = stones; liveImpact_ = impacts; liveSusp_ = suspension; }
     void silence() override {
         for (int w = 0; w < 4; ++w)
             for (size_t i = 0; i < wheel_[w].size(); ++i) { set(wheel_[w], (int)i, 0, 0, 1); set(slide_[w], (int)i, 0, 0, 1); set(squeal_[w], (int)i, 0, 0, 1); }
         rumble_->tgtL = rumble_->tgtR = 0.f;
+        for (int w = 0; w < 4; ++w) if (wade_[w]) { wade_[w]->tgtL = 0.f; wade_[w]->tgtR = 0.f; }
     }
 private:
     static void set(std::vector<LoopVoice*>& v, int i, float gl, float gr, float rate) {
@@ -520,12 +490,12 @@ private:
         v[i]->tgtL = gl; v[i]->tgtR = gr; v[i]->rate = rate;
     }
     Mixer& mixer_; const SoundBank& bank_;
-    float eventLevel_ = 1.0f, stoneLevel_ = 2.0f, squeakLevel_ = 1.0f, bottomLevel_ = 1.0f, rumbleLevel_ = 1.0f, crashLevel_ = 1.0f;
-    std::atomic<float> liveStone_{1.0f}, liveImpact_{1.0f}, liveSusp_{1.0f};
+    float eventLevel_ = 1.5f, stoneLevel_ = 0.55f, squeakLevel_ = 0.2f, bottomLevel_ = 0.27f, rumbleLevel_ = 1.0f, crashLevel_ = 1.5f;
     std::unique_ptr<MaterialTable> ownTable_; std::unique_ptr<SoundSetMap> own_;
     const SoundSetMap* map_ = nullptr;
     std::vector<LoopVoice*> wheel_[4], slide_[4], squeal_[4];
     LoopVoice* rumble_ = nullptr;
+    LoopVoice* wade_[4] = {nullptr, nullptr, nullptr, nullptr};
     std::mt19937 rng_{4242};
 };
 

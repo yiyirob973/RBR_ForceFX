@@ -24,7 +24,7 @@ static float Drop(const Out& o) { return std::max(0.0f, -o.rawChange); }     // 
 
 // A car on a test track: the tracker is fed at 100 Hz with the front share, and the ground speed follows the acceleration asked for (in g).
 struct Rig {
-    WeightTransfer::Tracker t; float v = 0; unsigned seed = 1;
+    WeightTransfer::Tracker t; float v = 0; unsigned seed = 1; float wf = 1.0f;
     float noise() { seed = seed * 1664525u + 1013904223u; return (float)((seed >> 8) & 0xFFFF) / 32767.5f - 1.0f; }
     Out run(float share, float aG, float secs, float noiseAmp = 0.0f, float throttle = -1.0f, float airborne = 0.0f) {
         Out o;
@@ -33,7 +33,7 @@ struct Rig {
             In in; Front(in, share + noiseAmp * noise()); in.speed = v; in.airborne = airborne;
             in.throttle = throttle >= 0.0f ? throttle : (aG > 0.05f ? 1.0f : (aG < -0.05f ? 0.0f : 0.2f));
             in.accOk = true; in.accMag = std::fabs(aG) * 9.81f;
-            o = t.Update(in, 0.01f);
+            o = t.Update(in, 0.01f, wf);
         }
         return o;
     }
@@ -293,7 +293,7 @@ static void Side(In& in, float t) { in.wload[0] = in.wload[2] = (1.0f - t) * 0.2
 
 // A car on a test track at 100 Hz. The side load is given as a function of time; the lateral acceleration follows it (0.4 of side load is about 0.7 g).
 struct SideRig {
-    WeightTransfer::Tracker t; float time = 0, speed = 20.0f, air = 0.0f; bool latOk = true; unsigned seed = 1;
+    WeightTransfer::Tracker t; float time = 0, speed = 20.0f, air = 0.0f; bool latOk = true; unsigned seed = 1; float wf = 1.0f;
     float noise() { seed = seed * 1664525u + 1013904223u; return (float)((seed >> 8) & 0xFFFF) / 32767.5f - 1.0f; }
     // Runs for `secs`; fn(time since the call began) gives the side load. Returns the last output, and the largest swell and surge on the way.
     Out run(const std::function<float(float)>& fn, float secs, float* maxSwell = nullptr, float* maxSurge = nullptr, float noiseAmp = 0.0f, float latGOverride = -1.0f) {
@@ -302,7 +302,7 @@ struct SideRig {
             const float v = fn(time - t0);
             In in; Side(in, v + noiseAmp * noise()); in.speed = speed; in.airborne = air; in.latOk = latOk;
             in.latG = latGOverride >= 0.0f ? latGOverride : std::fabs(v) * 1.8f;
-            o = t.Update(in, 0.01f); time += 0.01f;
+            o = t.Update(in, 0.01f, wf); time += 0.01f;
             ms = std::max(ms, o.swell); mg = std::max(mg, o.surge);
         }
         if (maxSwell) *maxSwell = ms;
@@ -462,6 +462,54 @@ TEST(a_drive_through_acceleration_braking_and_a_corner_stays_smooth) {
     const float cruise = prev;
     for (int i = 0; i < 300; ++i) step(0.64f, -0.8f, 0.3f, 0.0f, 1.0f);
     CHECK(hi > 1.2f && cruise > 0.98f && cruise < 1.02f && maxStep < 0.05f);
+}
+
+// ---------------------------------------------------------------- a heavy car reacts later (WeightFeel scales the timing, never the strength)
+TEST(inertia_follows_weight_feel_and_is_bounded) {
+    using WeightTransfer::InertiaScale;
+    CHECK(std::fabs(InertiaScale(1.0f) - 1.0f) < 1e-6f);
+    CHECK(std::fabs(InertiaScale(0.5f) - 0.7f) < 1e-5f && std::fabs(InertiaScale(2.0f) - 1.6f) < 1e-5f);
+    CHECK(InertiaScale(1.2f) > 1.0f && InertiaScale(0.8f) < 1.0f);
+    CHECK(InertiaScale(0.0f) == InertiaScale(0.5f) && InertiaScale(9.0f) == InertiaScale(2.0f));      // clamped
+    CHECK(InertiaScale(kNaN) == 1.0f);
+}
+static int launchMs(float wf) {
+    Rig r; r.wf = wf; r.run(0.52f, 0.0f, 3.0f);
+    for (int i = 0; i < 200; ++i) { const Out o = r.run(0.40f, 0.5f, 0.01f); if (LightMul(o, 1.0f) < 0.9f) return i * 10; }
+    return 2000;
+}
+TEST(a_heavy_car_lightens_later_than_a_light_one) {
+    const int light = launchMs(0.5f), mid = launchMs(1.0f), heavy = launchMs(1.8f);
+    CHECK(light <= mid && mid <= heavy && light < heavy);
+    CHECK(heavy <= 400);                                                                       // still quick: the launch is felt inside 0.4 s
+}
+TEST(a_heavy_car_lets_go_of_the_lightness_slower_but_ends_up_just_as_light) {
+    float steady[2], after[2]; const float wfs[2] = {0.5f, 1.8f};
+    for (int k = 0; k < 2; ++k) {
+        Rig r; r.wf = wfs[k]; r.run(0.52f, 0.0f, 3.0f);
+        steady[k] = LightMul(r.run(0.40f, 0.5f, 2.0f), 1.0f);                                  // held long enough to settle
+        after[k] = LightMul(r.run(0.52f, 0.0f, 0.15f), 1.0f);                                  // the launch ends
+    }
+    CHECK(std::fabs(steady[0] - steady[1]) < 0.01f);                                           // same strength once settled
+    CHECK(after[1] < after[0]);                                                                // the heavy car is still lighter a moment later
+}
+TEST(weight_feel_one_is_what_it_always_was) {
+    Rig a, b; b.wf = 1.0f;
+    for (int i = 0; i < 300; ++i) {
+        a.v = b.v = 10.0f; In in; Front(in, 0.45f); in.speed = 10.0f; in.throttle = 1.0f; in.accOk = true; in.accMag = 4.0f;
+        const Out x = a.t.Update(in, 0.01f), y = b.t.Update(in, 0.01f, 1.0f);
+        CHECK(x.light == y.light && x.swell == y.swell && x.heavy == y.heavy);
+    }
+}
+TEST(a_heavy_car_swells_and_surges_later_with_the_same_strength) {
+    float sw[2], first[2]; const float wfs[2] = {0.5f, 1.8f};
+    for (int k = 0; k < 2; ++k) {
+        SideRig r; r.wf = wfs[k]; r.run([](float) { return 0.0f; }, 1.0f);
+        first[k] = r.run([](float) { return 0.4f; }, 0.12f).swell;
+        sw[k] = r.run([](float) { return 0.4f; }, 3.0f).swell;
+    }
+    CHECK(first[0] > first[1]);                                                                // the light car's swell is further along after 0.12 s
+    CHECK(sw[0] > 0.9f && sw[1] > 0.9f);                                                       // both get there
 }
 
 int main() { return mini::RunAll(); }

@@ -38,9 +38,7 @@
 //
 // Telemetry: NGP needs UDP telemetry switched on, but the destination doesn't matter. ForceFX picks the packets up as
 //   NGP sends them, by watching the Winsock send calls inside the RBR process (see PacketTap), so it needs no UDP port
-//   of its own and won't fight SimHub or anything else for one. As a backup it also listens on UdpPort, so a setup where
-//   the hook can't see NGP's packets still works if NGP is pointed at that port, for example
-//   udpTelemetryEndpoints=127.0.0.1:6776,127.0.0.1:6778. TelemetrySource in ForceFX.ini chooses hook, UDP, or both (default).
+//   of its own and won't fight SimHub or anything else for one.
 //   The packet layout is NGP 7.4.778's TelemetryData (664 bytes). Offsets are configurable in ForceFX.ini.
 //
 // Live level while driving: Numpad + and - change the overall level in equal-loudness steps (x or / 0.85) and
@@ -197,7 +195,7 @@ void SyncConfig(Config& c, const std::string& path, bool write) {
         if (write) { snprintf(b, sizeof(b), "%d", v); WritePrivateProfileStringA(S, k, b, path.c_str()); }
         else { GetPrivateProfileStringA(S, k, "", b, sizeof(b), path.c_str()); if (b[0]) v = atoi(b); }
     };
-    I("TelemetrySource", c.telemetrySource);  I("UdpPort", c.udpPort);  I("MinPacketBytes", c.minPacket);
+    I("MinPacketBytes", c.minPacket);
     I("EngineMaxMagnitude", c.engineMaxMag); I("RoadMaxMagnitude", c.roadMaxMag);
     I("BrakeMaxMagnitude", c.brakeMaxMag); I("TotalMaxMagnitude", c.totalMaxMag);
     F("ImpactGain", c.impactGain);
@@ -209,7 +207,7 @@ void SyncConfig(Config& c, const std::string& path, bool write) {
     I("OffsetGear", c.offGear); I("OffsetCarRoll", c.offCarRoll); I("OffsetVelHeave", c.offVelHeave);
     I("EnableWater", c.fxWater); F("WaterGain", c.waterGain); F("WaterHeaviness", c.waterHeavy);
     I("EnableWeightTransfer", c.fxWeight); F("WeightLightness", c.weightLight); F("WeightHeaviness", c.weightHeavy); F("WeightCornering", c.weightCorner);
-    I("EnableDynamicAudio", c.fxAudio); F("AudioDebrisLevel", c.audioDebris); F("AudioImpactLevel", c.audioImpact); F("AudioSuspensionLevel", c.audioSusp);
+    I("EnableDynamicAudio", c.fxAudio); F("AudioVolume", c.audioVolume);
     I("EnableCamera", c.fxCamera); I("EnableWindscreen", c.fxWindscreen);
     I("EnableSurfaceFeel", c.fxSurface); I("EnableLandingBoost", c.fxLandBoost); F("LandingBoost", c.landingBoost); F("LandingMinPush", c.landingAdd); F("LandingAirLevel", c.airLevel);
     F("EngineMinHz", c.engineMinHz); F("EngineMaxHz", c.engineMaxHz);
@@ -1912,7 +1910,6 @@ private:
     std::atomic<bool> m_test{false};
     std::atomic<int>  m_testPhase{0};
     std::atomic<long long> m_packets{0};
-    std::atomic<int>       m_source{0};      // where the latest packet came from: 0 none yet, 1 NGP send hook, 2 UDP port
     std::atomic<float> m_mag[S_COUNT], m_hz[S_COUNT];
     std::atomic<float> m_dRpm{0}, m_dSpeed{0}, m_dThr{0}, m_dBrk{0}, m_dTex{0}, m_dRough{0}, m_dBump{0},
                        m_dDive{0}, m_dLock{0};
@@ -1989,7 +1986,6 @@ private:
         GameDeviceTap::I().Arm(dev.guid);
         m_connectedIdx = m_sel;
         m_packets = 0;
-        m_source = 0;
         m_pktLen = 0;
         m_run = true;
         m_thread = std::thread(&ForceFXPlugin::Loop, this);
@@ -2096,41 +2092,14 @@ private:
         Config base;                           // this thread's own copy of m_cfg, because the menu edits m_cfg on the UI thread
         { std::lock_guard<std::mutex> lk(m_mtx); base = m_cfg; }
         int seenRev = m_cfgRev.load();
-        // Telemetry comes from NGP's send call (the hook in PacketTap), from our own UDP port, or from both. The hook wins
-        // whenever it is delivering, so a setup that happens to feed both never counts a packet twice.
-        const bool useTap = base.telemetrySource != 2 && PacketTap::Installed();
-        const bool useUdp = base.telemetrySource != 1 && base.udpPort > 0;
-        WSADATA wsa;
-        bool wsaOk = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
-        SOCKET sock = INVALID_SOCKET;
-        WSAEVENT sockEvent = WSA_INVALID_EVENT;
-        if (wsaOk && useUdp) {
-            sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-            if (sock != INVALID_SOCKET) {
-                sockaddr_in a{};
-                a.sin_family = AF_INET;
-                a.sin_port = htons((u_short)base.udpPort);
-                a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);   // telemetry is local only
-                sockEvent = WSACreateEvent();
-                if (bind(sock, (sockaddr*)&a, sizeof(a)) == SOCKET_ERROR || sockEvent == WSA_INVALID_EVENT ||
-                    WSAEventSelect(sock, sockEvent, FD_READ) == SOCKET_ERROR) {
-                    Logf("Couldn't listen on UDP port %d (WSA error %d)%s", base.udpPort, WSAGetLastError(),
-                         useTap ? ". That's fine, the telemetry hook is in use" : ". Is another app using that port?");
-                    if (sockEvent != WSA_INVALID_EVENT) { WSACloseEvent(sockEvent); sockEvent = WSA_INVALID_EVENT; }
-                    closesocket(sock); sock = INVALID_SOCKET;
-                }
-            }
-        }
-        const bool haveSock = sock != INVALID_SOCKET;
+        // Telemetry comes from NGP's own send call, seen by the hook in PacketTap.
+        const bool useTap = PacketTap::Installed();
         if (useTap) PacketTap::Activate();
-        if (!useTap && !haveSock) Logf("No telemetry source is available, so only the test mode will work");
-        else Logf("Telemetry source: %s%s%s", useTap ? "NGP send hook" : "", useTap && haveSock ? " + " : "",
-                  haveSock ? "UDP port (backup)" : "");
-        HANDLE waitOn[2]; DWORD nWait = 0;
+        if (!useTap) Logf("No telemetry source is available, so only the test mode will work");
+        else Logf("Telemetry source: NGP send hook");
+        HANDLE waitOn[1]; DWORD nWait = 0;
         if (useTap) waitOn[nWait++] = PacketTap::g_event;
-        if (haveSock) waitOn[nWait++] = sockEvent;
 
-        std::vector<uint8_t> buf(2048);
         FFLayer ff;
         Dsp dsp;
         Synth synth;
@@ -2149,7 +2118,7 @@ private:
         auto lastRx = t0 - std::chrono::seconds(10);
         unsigned lastWaterEvents = 0; int waterLogs = 0;   // splashes already handed on to the audio and the windscreen, and how many were logged
         bool audioQuiet = false;               // the audio has been told that telemetry stopped
-        auto lastPkt = t0, lastApply = t0, nextTry = t0, tapLastRx = t0 - std::chrono::seconds(10), nextRescan = t0, nextUpdCount = t0 + std::chrono::seconds(1);
+        auto lastPkt = t0, lastApply = t0, nextTry = t0, nextRescan = t0, nextUpdCount = t0 + std::chrono::seconds(1);
 
         // Which car is this? The name comes from RSF / RBR (see ResolveCarIdentity). We keep polling rather than relying on
         // a few events, because the car is changed in the menus where no telemetry flows, and RSF may write its files a
@@ -2168,7 +2137,8 @@ private:
                 if (const CarProfile* m = carDb.Match(id.name, id.rsfId, score)) prof = *m;
             ApplyProfile(base, prof, eff);
             m_audio.setCar(eff.drivetrain, eff.wheelbase, eff.cgToFront, eff.trackWidth);
-            if (!sameCar) { dsp = Dsp(); synth.rpmPeak = 0; synth.revLearn.Reset(); synth.grip = Tyre::GripLearner(); }           // a different car, so forget what the last one taught us
+            if (!sameCar) { dsp = Dsp(); synth.rpmPeak = 0; synth.revLearn.Reset(); synth.grip = Tyre::GripLearner();
+                synth.water.Reset(); synth.wout = Water::Out(); synth.weight.Reset(); synth.wt = WeightTransfer::Out(); }           // a different car, so forget what the last one taught us
             char lab[200];
             if (prof.found) snprintf(lab, sizeof(lab), "-> %s%s%s (match %.2f)", prof.name.empty() ? prof.section.c_str() : prof.name.c_str(),
                                      prof.preset.empty() ? "" : ", ", prof.preset.c_str(), score);
@@ -2181,11 +2151,10 @@ private:
                  id.name.c_str(), lab, eff.cylinders, eff.rpmMax, eff.weightFeel, Tyre::DrivetrainName(eff.drivetrain), sameCar ? "  (profiles reloaded)" : "");
         };
 
-        // One telemetry packet, from either source. ts is when it was sent (or arrived), so packets that pile up
-        // in the queue still get the right time step between them.
-        auto handlePacket = [&](const uint8_t* data, int n, Clock::time_point ts, int source) {
+        // One telemetry packet. ts is when it was sent, so packets that pile up in the queue still get the right
+        // time step between them.
+        auto handlePacket = [&](const uint8_t* data, int n, Clock::time_point ts) {
             m_packets++;
-            m_source = source;
             const float pdt = std::max(0.0f, std::chrono::duration<float>(ts - lastPkt).count());
             lastPkt = ts; lastRx = ts;
             if (pdt > 1.0f) { carForce = true; m_audio.telemetryLost(); }   // telemetry is back after a pause: probably a new stage, maybe a new car
@@ -2194,10 +2163,10 @@ private:
                 for (int i = 0; i < 4; ++i) dsp.statRef[i] = Ema();
                 dsp.thumpL = dsp.thumpR = 0;
                 dsp.land.NewStage(); dsp.crash.reset();
+                synth.water.Reset(); synth.wout = Water::Out();   // a ford from the last stage must not carry over into the start
             }
             ParsePacket(eff, data, n, live, dsp, pdt);
             m_audio.feed(data, n, std::chrono::duration<double>(ts.time_since_epoch()).count());
-            if (source == 2) m_camera.feed(data, n);              // packets from the send hook already went to the camera
             if (live.carIndex >= 0 && live.carIndex != curSlot) { curSlot = live.carIndex; carForce = true; }
             {
                 std::lock_guard<std::mutex> lk(m_mtx);
@@ -2208,28 +2177,16 @@ private:
         };
 
         m_audio.setActive(base.fxAudio != 0);
-        m_audio.setLevels(base.audioDebris, base.audioImpact, base.audioSusp);
+        m_audio.setVolume(base.audioVolume);
         while (m_run) {
-            // Wait for a packet from either source (or 20 ms), then handle everything that has arrived.
+            // Wait for a packet (or 20 ms), then handle everything that has arrived.
             if (nWait) {
                 WaitForMultipleObjects(nWait, waitOn, FALSE, 20);
                 if (useTap) {
                     PacketTap::Slot sl;
                     while (PacketTap::Pop(sl)) {
                         if (sl.len < base.minPacket) continue;
-                        tapLastRx = sl.ts;
-                        handlePacket(sl.d, sl.len, sl.ts, 1);
-                    }
-                }
-                if (haveSock) {
-                    WSAResetEvent(sockEvent);
-                    for (;;) {
-                        const int n = recvfrom(sock, (char*)buf.data(), (int)buf.size(), 0, nullptr, nullptr);
-                        if (n == SOCKET_ERROR) break;                          // nothing more waiting
-                        const auto ts = Clock::now();
-                        if (n < base.minPacket) continue;
-                        if (useTap && std::chrono::duration<float>(ts - tapLastRx).count() < 1.0f) continue;   // the hook is delivering
-                        handlePacket(buf.data(), n, ts, 2);
+                        handlePacket(sl.d, sl.len, sl.ts);
                     }
                 }
             } else {
@@ -2244,7 +2201,7 @@ private:
                 ApplyProfile(base, prof, eff);
                 m_audio.setCar(eff.drivetrain, eff.wheelbase, eff.cgToFront, eff.trackWidth);
                 m_audio.setActive(base.fxAudio != 0);
-                m_audio.setLevels(base.audioDebris, base.audioImpact, base.audioSusp);
+                m_audio.setVolume(base.audioVolume);
             }
             if (m_audio.msSinceFrame() > 500) { if (!audioQuiet) { audioQuiet = true; m_audio.telemetryLost(); } }   // menus, pause, stage end, or packets that are not real telemetry: let the loops fade out
             else audioQuiet = false;
@@ -2292,6 +2249,8 @@ private:
 
             int mag[S_COUNT]; float hz[S_COUNT];
             synth.Run(eff, sig, t, dt, live_gain, mag, hz);
+            if (!m_test) m_audio.wading(synth.waterImm, sig.speed * 3.6f);      // the rolling water sound of the tyres in the water
+            else { const float none[4] = {0, 0, 0, 0}; m_audio.wading(none, 0.0f); }
             if (synth.waterEvents != lastWaterEvents) {          // a tyre hit (or left) standing water: tell the sound and the windscreen
                 lastWaterEvents = synth.waterEvents;
                 if (!m_test) {
@@ -2384,12 +2343,6 @@ private:
         ff.Destroy();
         m_audio.telemetryLost();
         if (useTap) PacketTap::Deactivate();
-        if (sock != INVALID_SOCKET) {
-            WSAEventSelect(sock, sockEvent, 0);
-            closesocket(sock);
-        }
-        if (sockEvent != WSA_INVALID_EVENT) WSACloseEvent(sockEvent);
-        if (wsaOk) WSACleanup();
     }
 
     // ------------------------------------------------------------ in-game settings menu (UI thread only)
@@ -2411,9 +2364,7 @@ private:
         const float M = (float)kHardTotalMax;
         m_rows = {
             {"Dynamic audio",                    "EnableDynamicAudio", &Config::fxAudio,      nullptr,  0.0f,   1.0f, 1.0f, 'o', false},
-            {"Audio: debris level",              "AudioDebrisLevel",   nullptr, &Config::audioDebris, 0.0f,   4.0f, 0.1f,  'x', false},
-            {"Audio: impact / landing level",    "AudioImpactLevel",   nullptr, &Config::audioImpact, 0.0f,   4.0f, 0.1f,  'x', false},
-            {"Audio: suspension level",          "AudioSuspensionLevel", nullptr, &Config::audioSusp, 0.0f,   4.0f, 0.1f,  'x', false},
+            {"Audio: volume",                    "AudioVolume",        nullptr, &Config::audioVolume, 0.0f,   2.0f, 0.05f, 'x', false},
             {"Camera movement",                  "EnableCamera",       &Config::fxCamera,     nullptr,  0.0f,   1.0f, 1.0f, 'o', false},
             {"Windscreen effects (restart)",     "EnableWindscreen",   &Config::fxWindscreen, nullptr,  0.0f,   1.0f, 1.0f, 'o', false},
             // effect switches (turn effects off to feel the others on their own)
@@ -2526,9 +2477,7 @@ private:
         struct T { const char* k; const char* t; };
         static const T tips[] = {
             {"EnableDynamicAudio", "Plays tyre and ground sounds that follow each wheel: rolling noise, squeal, sliding, flying stones, bumps and landings, with the sound of each surface. Needs sound files in ForceFXAudio\\sounds; the mix levels are in the [Audio] section of ForceFX.ini. Off by default; loading takes a moment when you switch it on."},
-            {"AudioDebrisLevel",   "How loud the stones and debris thrown at the car are, on top of StoneLevel in [Audio] of ForceFX.ini. Changes apply while you drive."},
-            {"AudioImpactLevel",   "How loud bump impacts and landings are, on top of EventLevel in [Audio] of ForceFX.ini."},
-            {"AudioSuspensionLevel", "How loud suspension creaks and bottoming-out thumps are, on top of SqueakLevel and BottomOutLevel in [Audio] of ForceFX.ini."},
+            {"AudioVolume",        "How loud all of the plugin's sounds are (tyres, stones, bumps, creaks, water). x1.00 is the balance the plugin is built around; this is the only loudness control. Changes apply while you drive."},
             {"EnableCamera",       "Moves your head in the cockpit view with the car: leaning into braking and corners, nodding, bouncing over bumps and shaking on crashes and landings. Strength and everything else is in the [Camera] sections of ForceFX.ini (Intensity is the main one). Changes apply at once."},
             {"EnableWindscreen",   "Rain, snow and mud on the windscreen of the cockpit view, with wipers. It is off by default and is read at startup, so after switching it on restart RBR. Settings are in the [Windscreen] section of ForceFX.ini."},
             {"EnableEngine",       "Turns the engine vibration on or off. Handy for feeling what each effect does on its own."},
@@ -2544,7 +2493,7 @@ private:
             {"WeightLightness",    "How much of the front load lost under hard acceleration shows up as lighter steering. At x1.00 the steering loses force in proportion to the front weight lost, as the tyres would (never more than 60% off); x2 doubles it, 0 turns it off. It only acts while the ground speed says the car is really accelerating."},
             {"WeightHeaviness",    "How much of the front load gained under hard braking shows up as heavier steering. RBR already makes the steering heavier in braking, so this is 0 (off) unless you want more: at x1.00 the steering gains force in proportion to the front weight gained (never more than 60% more); x2 doubles it."},
             {"WeightCornering",    "How strong the sideways weight feel is: the steering force grows by up to 25% as the weight builds up on the outside tyres in a hard corner, and by up to 35% while it swings across the car in a direction change (never more than 50% together). x2 doubles it, 0 turns it off. It needs real sideways acceleration, so a rough road on a straight adds nothing."},
-            {"EnableWater",        "Turns the water feel on or off: a heavy thump and a tug on the wheel when a tyre hits standing water (harder the faster you go), a churning rumble while the tyres are in it, and a smaller kick when they come out. Only standing water counts; wet tarmac is left to the road feel."},
+            {"EnableWater",        "Turns the water feel on or off: a heavy thump and a tug on the wheel when a tyre hits standing water (harder the faster you go), a churning rumble while the tyres are in it, and a smaller kick when they come out. Water is standing water, or ground that suddenly gets much wetter (a ford or puddle after drier ground); ground that is wet from the start is left to the road feel."},
             {"WaterGain",          "How strong the splash, the wading rumble and the tug on entry are. At x1.00 a full-speed splash is about as hard as a heavy kerb strike; the rumble stays well below that."},
             {"WaterHeaviness",     "How much heavier the steering gets while the front tyres push through standing water: the water drags on the turned tyres and wants to keep them straight. It scales RBR's own force up (100% = double, 0 = off), so it never pushes the wheel on its own and never more than triples it."},
             {"UserGain",           "Master volume for everything ForceFX adds. It only turns things down, never up past your other limits. Numpad + and - change it while you drive."},
@@ -2680,7 +2629,7 @@ public:
             m_camera.configure(g_dir, h, m_cfg.fxCamera != 0, m_cfg.fxWindscreen != 0);
         }
 
-        if (m_cfg.telemetrySource != 2) {
+        {
             const bool ok = PacketTap::Install(m_cfg.minPacket);
             Logf("Telemetry hook: %s (%s)", ok ? "installed" : "not available", PacketTap::Describe().c_str());
             CameraSlot() = &m_camera;
@@ -2747,13 +2696,9 @@ public:
         snprintf(buf, sizeof(buf), "Status: %s", st.c_str());
         line(buf);
         static const char* const kPhase[] = {"engine sweep", "gravel", "rough / dirt", "hard braking + lock-up"};
-        const int src = m_source.load();
-        char from[48];
-        if (src == 1) snprintf(from, sizeof(from), "from NGP");
-        else if (src == 2) snprintf(from, sizeof(from), "from UDP port %d", m_cfg.udpPort);
-        else snprintf(from, sizeof(from), "(none yet)");
+        const long long pk = m_packets.load();
         snprintf(buf, sizeof(buf), "Telemetry: %lld packets %s   live gain %.0f%%%s   derate x%.2f",
-                 (long long)m_packets.load(), from, m_userGain.load() * 100.0f, m_muted ? " MUTED" : "", m_dHeat.load());
+                 pk, pk ? "from NGP" : "(none yet)", m_userGain.load() * 100.0f, m_muted ? " MUTED" : "", m_dHeat.load());
         line(buf);
         { std::string nm, pr; { std::lock_guard<std::mutex> lk(m_mtx); nm = m_carName; pr = m_carPreset; }
           snprintf(buf, sizeof(buf), "car slot %d: %s %s", m_dCar.load(), nm.empty() ? "waiting for telemetry" : nm.c_str(), pr.c_str());
