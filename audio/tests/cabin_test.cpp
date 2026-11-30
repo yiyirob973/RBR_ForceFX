@@ -347,4 +347,79 @@ TEST(a_nan_or_infinite_gain_or_pitch_never_reaches_the_mixer_and_good_sounds_sti
     CHECK(e > 1e-3);                                                                      // the filters were not poisoned: a good sound still comes out
 }
 
+// --- where a stone lands changes how it sounds ---------------------------------------------------------------------------------------------------
+// The spectral centroid (Hz) of the first 25 ms of a hit's mono sum, found with a log-spaced DFT: where the energy sits, which is what a listener hears as dull or bright.
+static double centroidHz(const cabin::Spot& spot, uint32_t seed, double* lowShare = nullptr) {
+    CabinFilter f; f.configure(true); f.setInside(1.0f);
+    std::vector<float> w(2 * kSampleRate, 0.0f); f.process(w.data(), kSampleRate);
+    const std::vector<float> b = burst(); const int n = kSampleRate / 2; std::vector<float> d(2 * (size_t)n, 0.0f);
+    for (size_t i = 0; i < b.size(); ++i) d[2 * i] = d[2 * i + 1] = 0.8f * b[i];
+    f.processDirect(d.data(), n, seed, spot);
+    const int len = (int)(0.025 * kSampleRate); double num = 0, den = 0, low = 0;
+    for (int k = 0; k < 64; ++k) {
+        const double hz = 80.0 * std::pow(12000.0 / 80.0, k / 63.0), w0 = 2.0 * 3.14159265358979 * hz / kSampleRate; double re = 0, im = 0;
+        for (int i = 0; i < len; ++i) { const double m = 0.5 * (d[2 * i] + d[2 * i + 1]); re += m * std::cos(w0 * i); im -= m * std::sin(w0 * i); }
+        const double e = re * re + im * im; num += e * hz; den += e; if (hz < 500.0) low += e;
+    }
+    if (lowShare) *lowShare = den > 0 ? low / den : 0.0;
+    return den > 0 ? num / den : 0.0;
+}
+static double centroidAvg(cabin::Place pl, float distance, double* lowShare = nullptr) {
+    double a = 0, lo = 0; const int N = 12;
+    for (int k = 1; k <= N; ++k) { double ls = 0; a += centroidHz({pl, distance}, 0x2345u * k + 7, &ls); lo += ls; }
+    if (lowShare) *lowShare = lo / N;
+    return a / N;
+}
+TEST(a_stone_sounds_different_depending_on_where_on_the_car_it_lands) {
+    const double arch = centroidAvg(cabin::Place::Arch, 0.2f), floor = centroidAvg(cabin::Place::Floor, 0.4f), sill = centroidAvg(cabin::Place::Sill, 0.4f),
+                 rear = centroidAvg(cabin::Place::Rear, 0.8f), glass = centroidAvg(cabin::Place::Glass, 0.4f), any = centroidAvg(cabin::Place::Any, 0.3f);
+    std::printf("  centroid Hz: floor %.0f rear %.0f sill %.0f any %.0f arch %.0f glass %.0f\n", floor, rear, sill, any, arch, glass);
+    CHECK(floor < 0.75 * arch);                                                          // the floor is a thud, the arch a tick
+    CHECK(rear < 0.75 * arch);                                                           // the boot, far away and boxy, is duller than the arch beside you
+    CHECK(glass > 1.15 * arch);                                                          // glass is the sharpest
+    CHECK(sill > floor && sill < glass);
+    double lowFloor = 0, lowArch = 0; centroidAvg(cabin::Place::Floor, 0.4f, &lowFloor); centroidAvg(cabin::Place::Arch, 0.2f, &lowArch);
+    CHECK(lowFloor > 1.3 * lowArch);                                                     // the floor carries more of its energy in the low end
+}
+TEST(the_same_place_still_varies_from_hit_to_hit_and_far_is_duller_than_near) {
+    double lo = 1e9, hi = 0; for (uint32_t k = 1; k <= 16; ++k) { const double c = centroidHz({cabin::Place::Arch, 0.2f}, 0x777u * k + 3); lo = std::min(lo, c); hi = std::max(hi, c); }
+    CHECK(hi > 1.08 * lo);                                                               // no two arch hits are the same
+    CHECK(centroidAvg(cabin::Place::Arch, 0.95f) < centroidAvg(cabin::Place::Arch, 0.0f));   // the farther it is, the more of the top is gone
+}
+TEST(an_unknown_place_is_tuned_exactly_as_before) {
+    std::vector<float> a(2000, 0.0f), b(2000, 0.0f); for (int i = 0; i < 300; ++i) a[i] = b[i] = std::sin(0.37f * i) * std::exp(-i / 50.0f);
+    CabinFilter f1, f2; f1.configure(true); f2.configure(true);
+    f1.processDirect(a.data(), 1000, 0xABCDEu); f2.processDirect(b.data(), 1000, 0xABCDEu, cabin::Spot());
+    for (int i = 0; i < 2000; ++i) CHECK(a[i] == b[i]);
+}
+TEST(stones_land_on_the_side_of_their_tyre_and_the_rear_tyres_hit_the_back_more) {
+    int cnt[4][5] = {}; double panSum[4] = {}; const int N = 4000; std::mt19937 e(5); std::uniform_real_distribution<double> u(0.0, 1.0);
+    for (int w = 0; w < 4; ++w) for (int k = 0; k < N; ++k) {
+        const cabin::StonePick p = cabin::PickStoneSpot(w, u(e), u(e), u(e));
+        CHECK(p.pan >= -1.0f && p.pan <= 1.0f); CHECK(p.spot.distance >= 0.0f && p.spot.distance <= 1.0f); CHECK(p.gain > 0.3f && p.gain <= 1.0f);
+        CHECK(p.spot.place != cabin::Place::Any);
+        CHECK((p.pan > 0.0f) == (p.itdMs < 0.0f) || std::fabs(p.pan) < 1e-6f);        // a sound on the right reaches the left ear later
+        ++cnt[w][(int)p.spot.place - 1]; panSum[w] += p.pan;
+    }
+    CHECK(panSum[0] < -0.2 * N && panSum[2] < -0.1 * N);                                   // left tyres: heard on the left
+    CHECK(panSum[1] > 0.2 * N && panSum[3] > 0.1 * N);
+    for (int pl = 0; pl < 5; ++pl) CHECK(cnt[0][pl] > 50);                                  // every kind of place does happen
+    CHECK(cnt[2][3] > 1.5 * cnt[0][3]);                                                     // rear tyres hit the boot and bumper much more often
+    CHECK(cnt[0][4] > cnt[2][4]);                                                           // front tyres flick stones at the glass more often
+}
+TEST(a_hit_on_one_side_reaches_that_ear_first) {
+    Mixer m; m.cabin.configure(true); m.cabin.setInside(0.0f);
+    const std::vector<float> click = [] { std::vector<float> d(600, 0.0f); for (int i = 0; i < 40; ++i) d[i] = 1.0f - i / 40.0f; return d; }();
+    auto firstAbove = [&](float itdMs) {
+        Mixer mm; mm.cabin.configure(false); mm.playOneShot(&click, 1.0f, 1.0f, 1.0f, cabin::Spot(), itdMs);
+        float buf[2 * 256]; mm.master = 0.2f; mm.read(buf, 256); int l = -1, r = -1;
+        for (int i = 0; i < 256; ++i) { if (l < 0 && std::fabs(buf[2 * i]) > 0.02f) l = i; if (r < 0 && std::fabs(buf[2 * i + 1]) > 0.02f) r = i; }
+        return std::make_pair(l, r);
+    };
+    const auto left = firstAbove(+0.55f), right = firstAbove(-0.55f), centre = firstAbove(0.0f);
+    CHECK(left.first >= 0 && left.second - left.first >= 20 && left.second - left.first <= 28);   // positive: the right ear is about 0.55 ms (24 frames) late
+    CHECK(right.second >= 0 && right.first - right.second >= 20 && right.first - right.second <= 28);
+    CHECK(centre.first == centre.second);
+}
+
 int main() { return mini::RunAll(); }

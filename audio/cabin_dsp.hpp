@@ -127,7 +127,7 @@ public:
         }
         air_.init(p); direct_.init(p);
         paramsAmt_ = -1.0f; updateParams(1.0f); paramsAmt_ = -1.0f;
-        for (int l = 0; l < kLanes; ++l) { lane_[l] = Lane(); retune(l, 0x9E3779B9u * (uint32_t)(l + 1)); }
+        for (int l = 0; l < kLanes; ++l) { lane_[l] = Lane(); retune(l, 0x9E3779B9u * (uint32_t)(l + 1), cabin::Spot()); }
     }
     // How inside the car the listener is, 0..1 (the camera view): 0 leaves the sound alone, 1 is the full cabin. Safe from any thread.
     void setInside(float a) { target_ = std::min(1.0f, std::max(0.0f, std::isfinite(a) ? a : 1.0f)); }
@@ -172,7 +172,8 @@ public:
     }
     // lanes[l]: the stereo interleaved hits of this buffer in lane l (zeros if none); seed[l] != 0: a new hit starts in lane l; wrote[l]: lane l has
     // sound in this buffer. The result is ADDED to out.
-    void processLanes(float* const lanes[kLanes], const uint32_t seed[kLanes], const bool wrote[kLanes], int frames, float* out) {
+    // spots (optional): where on the car each new hit landed (cabin::Spot), which sets how that lane is tuned; null = at random as before.
+    void processLanes(float* const lanes[kLanes], const uint32_t seed[kLanes], const bool wrote[kLanes], int frames, float* out, const cabin::Spot* spots = nullptr) {
         if (frames <= 0) return;
         const bool inside = enabled && amt_ > 0.0005f;
         if (!inside) {
@@ -184,7 +185,7 @@ public:
         for (int l = 0; l < kLanes; ++l) {
             if (!lanes[l]) continue;
             Lane& L = lane_[l];
-            if (seed[l]) retune(l, seed[l]);
+            if (seed[l]) retune(l, seed[l], spots ? spots[l] : cabin::Spot());
             if (wrote[l]) L.tail = kTailSamples; else if (L.tail > 0) L.tail -= frames; else continue;
             for (int i = 0; i < frames; ++i) {
                 for (int c = 0; c < 2; ++c) {
@@ -204,12 +205,13 @@ public:
         }
     }
     // One buffer of hits, in place: for a single stream of hits (and the tests). seed != 0 starts a new hit on lane 0.
-    void processDirect(float* buf, int frames, uint32_t seed = 0) {
+    void processDirect(float* buf, int frames, uint32_t seed = 0, cabin::Spot spot = cabin::Spot()) {
         if (frames <= 0) return;
         std::vector<float> out(2 * (size_t)frames, 0.0f);
         float* lanes[kLanes] = {buf, nullptr, nullptr, nullptr, nullptr, nullptr};
         uint32_t seeds[kLanes] = {seed, 0, 0, 0, 0, 0}; bool wrote[kLanes] = {true, false, false, false, false, false};
-        processLanes(lanes, seeds, wrote, frames, out.data());
+        const cabin::Spot spots[kLanes] = {spot, spot, spot, spot, spot, spot};
+        processLanes(lanes, seeds, wrote, frames, out.data(), spots);
         std::copy(out.begin(), out.end(), buf);
     }
     // The next seed for a hit, never 0.
@@ -226,28 +228,50 @@ private:
         Biquad modal[2][kModes], lp[2], shelf[2]; AllpassFirst disp[2][6];
         float g[kModes] = {}, mix = 0.0f, dry = 1.0f; int tail = 0;
     };
-    // Tunes a lane for a new hit, at random from `seed`. The low panel modes are heavily damped (the floor is underseal and plastic: a muted thump,
-    // not a ring); the plate modes above 1 kHz ring, each with its own frequency, damping and level; the whole thing varies from hit to hit.
-    void retune(int l, uint32_t seed) {
+    // Tunes a lane for a new hit, at random from `seed`, and by where on the car it landed (the Spot). The low panel modes are heavily damped
+    // (the floor is underseal and plastic: a muted thump, not a ring); the plate modes above 1 kHz ring, each with its own frequency, damping and
+    // level; the whole thing varies from hit to hit. The place changes the character itself: which band the modes sit in, how long they ring,
+    // how bright the hit stays, how much low end it carries and how big the bending-wave chirp is (a far hit has travelled through more structure).
+    struct Recipe {
+        double lowLo, lowHi, lowQ0, lowQ1, lowW;       // the 3 low panel modes: frequency range, Q range, weight
+        double plLo, plHi, qScale, wScale;             // the plate modes: frequency range, ring (x debrisQ), level
+        double topLo, topHi, shelfScale, chirpLo, chirpHi, mixScale;   // how bright, how much low end, the chirp, how much ring is added
+    };
+    static Recipe recipeFor(const cabin::Spot& s) {
+        switch (s.place) {
+            //                lowLo lowHi lowQ0 lowQ1 lowW  plLo  plHi   qScale wScale topLo  topHi shelf chirpLo chirpHi mix
+            case cabin::Place::Arch:  return {300, 620, 10, 18, 0.45, 1400, 7800, 1.00, 1.00, 7500, 11000, -1.0, 0.65, 1.00, 0.9};   // thin shell beside you: a bright, short tick
+            case cabin::Place::Floor: return {150, 360,  6, 11, 1.00,  600, 2600, 0.30, 0.55, 2600,  4600, 4.0, 1.05, 1.40, 0.6};   // thick and heavy: a dull thud, little ring
+            case cabin::Place::Sill:  return {380, 900,  9, 16, 0.30,  500, 3200, 1.25, 1.00, 5500,  9000, -0.5, 0.75, 1.15, 1.2};   // a big thin panel: a mid ping that rings
+            case cabin::Place::Rear:  return { 85, 210,  5,  9, 1.10,  450, 2400, 0.40, 0.45, 2000,  4200, 4.0, 1.15, 1.50, 0.6};   // boot and bumper, far off: a muffled, boxy knock
+            case cabin::Place::Glass: return {900, 1600,14, 24, 0.10, 2200, 9500, 1.80, 1.50, 15000, 19000, -9.0, 0.50, 0.80, 1.0};  // hard and tiny: a sharp tink
+            default: break;
+        }
+        return {260, 520, 8, 16, 0.6, 1100, 7500, 1.00, 1.00, 6500, 11000, 1.0, 0.75, 1.25, 1.0};                                 // not known: as it always was
+    }
+    void retune(int l, uint32_t seed, const cabin::Spot& spot) {
         Lane& L = lane_[l];
         uint32_t st = seed ? seed : 1u;
         auto rnd = [&st]() { st ^= st << 13; st ^= st >> 17; st ^= st << 5; return (double)(st & 0xFFFFFF) / 16777216.0; };
         for (int k = 0; k < 4; ++k) rnd();                                         // the first few draws of a xorshift are too alike
+        const Recipe R = recipeFor(spot);
+        const double far = std::min(1.0, std::max(0.0, (double)spot.distance));
+        const bool known = spot.place != cabin::Place::Any;
         double f[kModes], q[kModes], w[kModes]; int n = 0;
-        for (; n < 3; ++n) { f[n] = 260.0 * std::pow(2.0, rnd()); q[n] = 8.0 + 8.0 * rnd(); w[n] = 0.6; }   // 260 to 520 Hz, damped
+        for (; n < 3; ++n) { f[n] = R.lowLo * std::pow(R.lowHi / R.lowLo, rnd()); q[n] = R.lowQ0 + (R.lowQ1 - R.lowQ0) * rnd(); w[n] = R.lowW; }   // damped
         for (int tries = 0; n < kModes && tries < 400; ++tries) {
-            const double x = 1100.0 * std::pow(7500.0 / 1100.0, rnd()); bool ok = true;
+            const double x = R.plLo * std::pow(R.plHi / R.plLo, rnd()); bool ok = true;
             for (int j = 3; j < n; ++j) if (std::fabs(std::log(x / f[j])) < 0.08) ok = false;     // no two plate modes within 8 %
-            if (ok) { f[n] = x; q[n] = p_.debrisQ * (0.4 + 0.9 * rnd()); w[n] = (0.5 + 0.5 * rnd()) * std::pow(x / 2000.0, -0.3); ++n; }
+            if (ok) { f[n] = x; q[n] = p_.debrisQ * R.qScale * (0.4 + 0.9 * rnd()); w[n] = R.wScale * (0.5 + 0.5 * rnd()) * std::pow(x / 2000.0, -0.3); ++n; }
         }
-        for (; n < kModes; ++n) { f[n] = 1100.0 * (1.0 + 0.5 * n); q[n] = p_.debrisQ; w[n] = 0.5; }    // (only if the draws kept clashing)
+        for (; n < kModes; ++n) { f[n] = R.plLo * (1.0 + 0.5 * (n - 3)); q[n] = p_.debrisQ * R.qScale; w[n] = 0.5 * R.wScale; }    // (only if the draws kept clashing)
         const double ear = 1.015 + 0.02 * rnd();                                   // a little different per ear
         for (int c = 0; c < 2; ++c)
             for (int k = 0; k < kModes; ++k) { L.modal[c][k] = Biquad(); L.modal[c][k].bandpass(f[k] * (c ? ear : 1.0), q[k]); }
         for (int k = 0; k < kModes; ++k) L.g[k] = (float)(w[k] * cabin::kModalKappa / std::sqrt(2.0 * f[k] / (q[k] * kSampleRate)));
-        L.mix = (float)(cabin::kModalMix * (0.7 + 0.6 * rnd()));
-        const double chirp = 0.75 + 0.5 * rnd();                                   // how big the bending-wave chirp is
-        const double top = 6500.0 + 4500.0 * rnd(), shelfDb = cabin::kDirectShelfDb * (0.5 + rnd());
+        L.mix = (float)(cabin::kModalMix * R.mixScale * (0.7 + 0.6 * rnd()));
+        const double chirp = (R.chirpLo + (R.chirpHi - R.chirpLo) * rnd()) * (known ? 1.0 + 0.5 * far : 1.0);   // how big the bending-wave chirp is
+        const double top = (R.topLo + (R.topHi - R.topLo) * rnd()) * (known ? 1.0 - 0.35 * far : 1.0), shelfDb = cabin::kDirectShelfDb * R.shelfScale * (0.5 + rnd());
         for (int c = 0; c < 2; ++c) {
             for (int k = 0; k < 6; ++k) { L.disp[c][k] = AllpassFirst(); L.disp[c][k].set(cabin::kDispersionHz[k] * chirp); }
             L.lp[c] = Biquad(); L.lp[c].lowpass(top, 0.7071); L.shelf[c] = Biquad(); L.shelf[c].lowShelf(250.0, shelfDb);

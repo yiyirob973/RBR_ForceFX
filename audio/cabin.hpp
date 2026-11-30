@@ -47,6 +47,40 @@ constexpr double kDirectGainDb = 1.0;                            // the hit itse
 constexpr double kDirectShelfDb = 1.0;                           // the low end of a hit, on average (it varies from hit to hit)
 constexpr double kDirectRoom = 0.5;                              // how much of the reflections a hit gets back
 
+// Where on the car a stone lands. The place decides the tone of the hit, not only where it comes from: a wheel arch is a thin plastic and
+// steel shell right beside the driver (a bright, short tick), the floor is thick, undersealed and heavy (a dull thud), a sill or door is a
+// big thin panel (a mid ping that rings), the boot and rear bumper are far away and boxy (a muffled knock), and glass is hard and tiny
+// (a sharp tink). The farther away, the longer the sound has travelled through the structure: duller, and with more of the bending-wave chirp.
+enum class Place { Any, Arch, Floor, Sill, Rear, Glass };
+struct Spot {
+    Place place = Place::Any;    // Any: nothing is known, the hit is tuned at random as before
+    float distance = 0.3f;       // 0 = at the driver's elbow, 1 = the far end of the car
+};
+
+// A stone thrown by tyre `wheel` (0 FL, 1 FR, 2 RL, 3 RR) lands somewhere on the car. r1 picks the place, r2 and r3 (all 0..1) jitter it.
+// pan is -1 (left) .. 1 (right), gain a level scale for how far and how thick the thing it hit is, itdMs the extra delay of the far ear
+// (positive: the right ear hears it later). Pure function, tested in cabin_test.cpp.
+struct StonePick { Spot spot; float pan = 0.0f, gain = 1.0f, itdMs = 0.0f; };
+inline StonePick PickStoneSpot(int wheel, double r1, double r2, double r3) {
+    wheel = wheel < 0 ? 0 : (wheel > 3 ? 3 : wheel);
+    const bool front = wheel < 2; const double side = (wheel % 2 == 0) ? -1.0 : 1.0;
+    // the chance of each place, summing to 1: Arch, Floor, Sill, Rear, Glass
+    const double p[5] = {front ? 0.40 : 0.34, front ? 0.28 : 0.24, front ? 0.12 : 0.10, front ? 0.14 : 0.28, front ? 0.06 : 0.04};
+    int k = 0; double acc = p[0]; while (k < 4 && r1 > acc) acc += p[++k];
+    StonePick o; const double j = r2 - 0.5;                                          // -0.5 .. 0.5
+    switch (k) {
+        case 0: o.spot = {Place::Arch, (float)(front ? 0.15 + 0.15 * r3 : 0.30 + 0.20 * r3)};  o.pan = (float)(side * (front ? 0.70 : 0.50) + 0.15 * j); o.gain = 1.00f; break;
+        case 1: o.spot = {Place::Floor, (float)(0.30 + 0.30 * r3)};                              o.pan = (float)(side * 0.15 + 0.20 * j);                    o.gain = 0.90f; break;
+        case 2: o.spot = {Place::Sill, (float)(0.35 + 0.20 * r3)};                               o.pan = (float)(side * 0.85 + 0.10 * j);                    o.gain = 0.80f; break;
+        case 3: o.spot = {Place::Rear, (float)(0.70 + 0.25 * r3)};                               o.pan = (float)(side * 0.20 + 0.30 * j);                    o.gain = 0.65f; break;
+        default: o.spot = {Place::Glass, (float)(0.35 + 0.20 * r3)};                             o.pan = (float)(0.25 * j);                                  o.gain = 0.60f; break;
+    }
+    o.pan = o.pan < -1.0f ? -1.0f : (o.pan > 1.0f ? 1.0f : o.pan);
+    o.gain *= 1.0f - 0.35f * o.spot.distance;
+    o.itdMs = -0.55f * o.pan;                                                         // a sound on the right reaches the left ear later: about 0.6 ms at the extreme, a head's width
+    return o;
+}
+
 // The camera types the game reports (read from its memory) that are inside the car. The cockpit family is 3 to 6 (5 is the interior view).
 constexpr int kTypeLo = 3, kTypeHi = 6;
 

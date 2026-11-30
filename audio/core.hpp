@@ -611,6 +611,8 @@ public:
     // The rolling sound of one tyre running through water (the bank's water_loop), gains and playback rate. Optional.
     virtual void setWading(int wheel, float gl, float gr, float rate) { (void)wheel; (void)gl; (void)gr; (void)rate; }
     virtual void trigger(SoundEvent kind, int cls, float gl, float gr, float rate) = 0;
+    // Same, with the tyre the sound comes from (0 FL, 1 FR, 2 RL, 3 RR), for sounds whose tone depends on where on the car they land. Optional.
+    virtual void triggerAt(SoundEvent kind, int cls, float gl, float gr, float rate, int wheel) { (void)wheel; trigger(kind, cls, gl, gr, rate); }
     virtual void silence() = 0;
     // The sink decides which sets exist (it owns the sound bank); the controller follows it.
     virtual const ISoundSets* soundSets() const { return nullptr; }
@@ -740,7 +742,7 @@ private:
         float gain = (float)(0.4 + 0.6 * rng_.next()) * (float)clampd(spray[wheel] / 100.0, 0.15, 1.0), l, rr;
         panGains(kWheelPan[wheel], gain * kWheelScale[wheel], l, rr);
         const int set = sv.dominant(wheel);
-        sink.trigger(SoundEvent::StoneHit, set, l, rr, rate(0.12));
+        sink.triggerAt(SoundEvent::StoneHit, set, l, rr, rate(0.12), wheel);
     }
 
     // Suspension sounds from the damper and strut telemetry of each tyre. Both are rare, deliberate events, not texture:

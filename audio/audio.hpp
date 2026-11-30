@@ -185,13 +185,18 @@ public:
         voices_.back()->variants = v;
         return voices_.back().get();
     }
-    void playOneShot(const std::vector<float>* data, float gl, float gr, float rate) {
+    // spot: where on the car the hit lands (cabin::Spot), which tunes how it rings; itdMs: the far ear hears it this much later (positive: the
+    // right ear), the cue that puts the hit to one side, besides the level difference.
+    void playOneShot(const std::vector<float>* data, float gl, float gr, float rate, const cabin::Spot& spot = cabin::Spot(), float itdMs = 0.0f) {
         if (!data || data->size() < 2) return;
         if (!std::isfinite(gl) || !std::isfinite(gr) || !std::isfinite(rate)) return;   // a NaN here would poison the cabin filters for good
         rate = std::min(8.0f, std::max(0.05f, rate));
+        if (!std::isfinite(itdMs)) itdMs = 0.0f;
+        itdMs = std::min(1.0f, std::max(-1.0f, itdMs));
         std::lock_guard<std::mutex> lock(mu_);
         if (shots_.size() >= 32) shots_.erase(shots_.begin());
-        shots_.push_back({data, 0.0, gl, gr, rate});
+        Shot sh{}; sh.data = data; sh.pos = 0.0; sh.gl = gl; sh.gr = gr; sh.rate = rate; sh.spot = spot; sh.delayL = itdMs < 0.0f ? -itdMs * 0.001f * kSampleRate : 0.0f; sh.delayR = itdMs > 0.0f ? itdMs * 0.001f * kSampleRate : 0.0f;
+        shots_.push_back(sh);
     }
     size_t activeShots() { std::lock_guard<std::mutex> lock(mu_); return shots_.size(); }
 
@@ -223,7 +228,7 @@ public:
     }
 
 private:
-    struct Shot { const std::vector<float>* data; double pos; float gl, gr, rate; int lane = -1; };
+    struct Shot { const std::vector<float>* data = nullptr; double pos = 0.0; float gl = 0.0f, gr = 0.0f, rate = 1.0f; int lane = -1; cabin::Spot spot; float delayL = 0.0f, delayR = 0.0f; };
     std::vector<std::unique_ptr<LoopVoice>> voices_;
     std::vector<Shot> shots_;
     std::vector<float> lane_[CabinFilter::kLanes];               // the hits of this buffer, one lane for each so each rings the cabin its own way
@@ -278,7 +283,7 @@ private:
 
     void mixShots(float* out, int frames) {
         constexpr int L = CabinFilter::kLanes;
-        float* lanes[L]; uint32_t seed[L] = {}; bool wrote[L] = {};
+        float* lanes[L]; uint32_t seed[L] = {}; bool wrote[L] = {}; cabin::Spot spots[L];
         for (int l = 0; l < L; ++l) {
             if (lane_[l].size() < 2 * (size_t)frames) lane_[l].assign(2 * (size_t)frames, 0.0f);
             std::fill(lane_[l].begin(), lane_[l].begin() + 2 * (size_t)frames, 0.0f); lanes[l] = lane_[l].data();
@@ -287,20 +292,21 @@ private:
         std::lock_guard<std::mutex> lock(mu_);
         for (size_t k = shots_.size(); k-- > 0;) {
             Shot& sh = shots_[k];
-            if (sh.lane < 0) { sh.lane = cabin.pickLane(); seed[sh.lane] = cabin.nextSeed(); }     // a new hit: its own lane, tuned at random
+            if (sh.lane < 0) { sh.lane = cabin.pickLane(); seed[sh.lane] = cabin.nextSeed(); spots[sh.lane] = sh.spot; }     // a new hit: its own lane, tuned at random and by where it landed
             float* dst = lanes[sh.lane]; wrote[sh.lane] = true;
             size_t n = sh.data->size(); double pos = sh.pos;
+            const std::vector<float>& d = *sh.data;
+            auto at = [&d, n](double p) { if (p < 0.0 || p >= (double)n - 1) return 0.0f; const size_t i0 = (size_t)p; return d[i0] + (d[i0 + 1] - d[i0]) * (float)(p - i0); };
+            const double dl = sh.delayL * sh.rate, dr = sh.delayR * sh.rate;                 // the far ear hears the same sound a fraction of a ms later
             for (int i = 0; i < frames && pos < (double)n - 1; ++i) {
-                size_t i0 = (size_t)pos;
-                float s = (*sh.data)[i0] + ((*sh.data)[i0 + 1] - (*sh.data)[i0]) * (float)(pos - i0);
-                dst[2 * i] += s * sh.gl; dst[2 * i + 1] += s * sh.gr;
+                dst[2 * i] += at(pos - dl) * sh.gl; dst[2 * i + 1] += at(pos - dr) * sh.gr;
                 pos += sh.rate;
             }
             sh.pos = pos;
             if (pos >= (double)n - 1) shots_.erase(shots_.begin() + k);
         }
         }
-        cabin.processLanes(lanes, seed, wrote, frames, out);
+        cabin.processLanes(lanes, seed, wrote, frames, out, spots);
     }
 };
 
@@ -425,7 +431,10 @@ public:
     }
     void setSquealLoop(int w, int i, float gl, float gr, float rate) override { set(squeal_[w], i, gl, gr, rate); }
     void setRumble(float gl, float gr) override { rumble_->tgtL = gl * rumbleLevel_; rumble_->tgtR = gr * rumbleLevel_; rumble_->rate = 1.f; }
-    void trigger(SoundEvent kind, int i, float gl, float gr, float rate) override {
+    void trigger(SoundEvent kind, int i, float gl, float gr, float rate) override { triggerAt(kind, i, gl, gr, rate, -1); }
+    // wheel: the tyre the sound comes from (0 FL, 1 FR, 2 RL, 3 RR), -1 if not known. A stone lands somewhere on the car (the arch, the floor, a sill,
+    // the boot, the glass): where decides its tone and which side it is heard from, so the pan the caller worked out is replaced by the spot's.
+    void triggerAt(SoundEvent kind, int i, float gl, float gr, float rate, int wheel) override {
         if (i < 0 || i >= map_->count()) return;
         const std::string& hit = map_->info(i).hit;
         const SoundBank::Variants* v = nullptr;
@@ -460,7 +469,14 @@ public:
         float jr = 0.0f, jg = 0.0f;
         if (kind == SoundEvent::StoneHit) { jr = 0.08f * u(); jg = 0.20f * u(); }
         else if (kind == SoundEvent::SuspSqueak || kind == SoundEvent::SuspBottom) { jr = 0.05f * u(); jg = 0.10f * u(); }
-        mixer_.playOneShot(&(*v)[rng_() % v->size()], gl * g * (1.0f + jg), gr * g * (1.0f + jg), rate * (1.0f + jr));
+        cabin::Spot spot; float itd = 0.0f;
+        if (kind == SoundEvent::StoneHit && wheel >= 0 && wheel < 4) {
+            const float mag = std::sqrt(gl * gl + gr * gr);                                   // the level the caller chose, without its pan
+            const cabin::StonePick pk = cabin::PickStoneSpot(wheel, u() * 0.5 + 0.5, u() * 0.5 + 0.5, u() * 0.5 + 0.5);
+            panGains(pk.pan, mag * pk.gain, gl, gr);
+            spot = pk.spot; itd = pk.itdMs;
+        }
+        mixer_.playOneShot(&(*v)[rng_() % v->size()], gl * g * (1.0f + jg), gr * g * (1.0f + jg), rate * (1.0f + jr), spot, itd);
     }
     void silence() override {
         for (int w = 0; w < 4; ++w)
