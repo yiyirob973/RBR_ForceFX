@@ -1,0 +1,71 @@
+name: Bug report
+ description: Report a reproducible problem with RBR ForceFX.
+ title: "[Bug]: "
+ labels:
+   - bug
+ body:
+   - type: markdown
+     attributes:
+       value: |
+         Thanks for reporting a problem. Please search existing issues first and include enough detail to reproduce it. Remove usernames, personal file paths, and other sensitive information from logs before sharing.
+   - type: input
+     id: version
+     attributes:
+       label: ForceFX version
+       description: Include the release version or commit you are using.
+       placeholder: e.g. v0.7.0
+     validations:
+       required: true
+   - type: input
+     id: rbr_setup
+     attributes:
+       label: RBR, NGP, and Windows versions
+       description: Include your RBR distribution (such as RSF), NGP version, and Windows version.
+       placeholder: e.g. RSF, NGP7, Windows 11
+     validations:
+       required: true
+   - type: textarea
+     id: hardware
+     attributes:
+       label: Relevant hardware and software
+       description: Include your wheel/base, connected controllers, drivers, and any software that might affect force feedback.
+       placeholder: e.g. Logitech G29, Logitech G HUB version
+   - type: textarea
+     id: steps
+     attributes:
+       label: Steps to reproduce
+       description: List the steps that reliably trigger the problem.
+       placeholder: |
+         1. Start RBR...
+         2. Open...
+         3. Observe...
+     validations:
+       required: true
+   - type: textarea
+     id: expected
+     attributes:
+       label: Expected behavior
+       description: What did you expect to happen?
+     validations:
+       required: true
+   - type: textarea
+     id: actual
+     attributes:
+       label: Actual behavior
+       description: What happened instead? Include any error messages and how often the issue occurs.
+     validations:
+       required: true
+   - type: textarea
+     id: logs
+     attributes:
+       label: Relevant logs or screenshots
+       description: Paste relevant excerpts from ForceFX.log or attach screenshots. Redact personal information and avoid posting unrelated full logs.
+   - type: checkboxes
+     id: checks
+     attributes:
+       label: Before submitting
+       options:
+         - label: I searched existing issues for a similar report.
+           required: true
+         - label: I am using a supported RBR/NGP setup and have included the versions above.
+           required: true
