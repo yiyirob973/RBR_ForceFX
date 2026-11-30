@@ -161,21 +161,71 @@ TEST(the_dispersion_cascade_delays_the_low_end_of_a_click_by_a_few_ms) {
 }
 // A stone: a short burst of noise.
 static std::vector<float> burst(int n = 200) { std::vector<float> d(2000, 0.0f); std::mt19937 e(11); std::uniform_real_distribution<float> u(-1.0f, 1.0f); for (int i = 0; i < n; ++i) d[i] = u(e) * std::exp(-(float)i / 40.0f); return d; }
-static double ringEnergy(const cabin::Profile& p, float inside, double fromMs, double toMs) {
+static double ringEnergy(const cabin::Profile& p, float inside, double fromMs, double toMs, uint32_t seed = 0) {
     CabinFilter f; f.configure(true, p); f.setInside(inside);
     std::vector<float> w(2 * kSampleRate, 0.0f); f.process(w.data(), kSampleRate);
     const std::vector<float> b = burst(); const int n = kSampleRate / 2; std::vector<float> d(2 * (size_t)n, 0.0f);
     for (size_t i = 0; i < b.size(); ++i) d[2 * i] = d[2 * i + 1] = 0.8f * b[i];
-    f.process(d.data(), 0); f.processDirect(d.data(), n);
+    f.processDirect(d.data(), n, seed);
     double e = 0; for (int i = (int)(fromMs * 0.001 * kSampleRate); i < (int)(toMs * 0.001 * kSampleRate); ++i) e += (double)d[2 * i] * d[2 * i] + (double)d[2 * i + 1] * d[2 * i + 1];
     return e;
 }
+static double ringAvg(const cabin::Profile& p, float inside, double fromMs, double toMs) { double a = 0; for (uint32_t k = 1; k <= 12; ++k) a += ringEnergy(p, inside, fromMs, toMs, 0x1234567u * k + 1); return a / 12.0; }
 TEST(a_stone_rings_the_structure_longer_in_a_stripped_shell_than_in_a_damped_one) {
-    cabin::Profile ringing = cabin::Race(), dead = cabin::Race(); dead.debrisQ = 2.0;
-    const double a = ringEnergy(ringing, 1.0f, 25.0, 90.0), b = ringEnergy(dead, 1.0f, 25.0, 90.0);
+    cabin::Profile ringing = cabin::Race(), dead = cabin::Race(); ringing.debrisQ = 300.0; dead.debrisQ = 2.0;   // the ring is kept modest in the real cabin (Q 70), so compare the extremes
+    const double a = ringAvg(ringing, 1.0f, 25.0, 90.0), b = ringAvg(dead, 1.0f, 25.0, 90.0);
     CHECK(a > 1.5 * b);                                                                  // the modes are still ringing after the click is over
-    CHECK(ringEnergy(cabin::Street(), 1.0f, 25.0, 90.0) < a);                           // a damped cabin rings less
-    CHECK(ringEnergy(ringing, 1.0f, 25.0, 90.0) > 3.0 * ringEnergy(ringing, 0.0f, 25.0, 90.0) - 1e-9);   // and outside the car there is no cabin at all
+    CHECK(ringAvg(cabin::Street(), 1.0f, 25.0, 90.0) < 0.5 * ringAvg(cabin::Race(), 1.0f, 25.0, 90.0));   // a damped cabin rings much less than a stripped shell
+    CHECK(ringAvg(cabin::Race(), 1.0f, 25.0, 90.0) > 100.0 * ringAvg(cabin::Race(), 0.0f, 25.0, 90.0));   // and outside the car there is no cabin at all
+}
+// Where the ring's energy sits, as the ratio of two bands (1.5 to 3 kHz against 3 to 7 kHz), for one hit.
+static double ringTilt(uint32_t seed) {
+    CabinFilter f; f.configure(true); f.setInside(1.0f);
+    std::vector<float> w(2 * kSampleRate, 0.0f); f.process(w.data(), kSampleRate);
+    const std::vector<float> b = burst(); const int n = kSampleRate / 4; std::vector<float> d(2 * (size_t)n, 0.0f);
+    for (size_t i = 0; i < b.size(); ++i) d[2 * i] = d[2 * i + 1] = 0.8f * b[i];
+    f.processDirect(d.data(), n, seed);
+    Biquad lo, hi; lo.bandpass(2200.0, 0.8); hi.bandpass(4600.0, 0.8);
+    double el = 0, eh = 0; for (int i = (int)(0.006 * kSampleRate); i < (int)(0.080 * kSampleRate); ++i) { const double x = d[2 * i]; const double a = lo.process((float)x), c = hi.process((float)x); el += a * a; eh += c * c; }
+    return el / (eh + 1e-12);
+}
+TEST(no_two_hits_ring_the_same_way) {
+    // a fixed set of resonances makes every stone ring like the same board: the ring must differ from hit to hit
+    std::vector<double> t; for (uint32_t k = 1; k <= 16; ++k) t.push_back(ringTilt(0x9E3779B9u * k + 7));
+    double m = 0; for (double x : t) m += x; m /= t.size(); double v = 0; for (double x : t) v += (x - m) * (x - m); v = std::sqrt(v / t.size());
+    CHECK(v / m > 0.2);                                                                  // the spread of the tone balance across hits
+    CHECK(ringTilt(11) == ringTilt(11));                                                 // the same hit is the same sound
+    CHECK(ringTilt(11) != ringTilt(12));
+}
+// Three kinds of hit: a bright crack, a mid crack, a dull thud.
+static std::vector<float> kindOfHit(int kind) {
+    std::vector<float> d(6000, 0.0f); std::mt19937 e(100 + kind); std::uniform_real_distribution<float> u(-1.0f, 1.0f); float lp = 0, hp = 0;
+    const float a[3] = {0.5f, 0.15f, 0.03f}, tau[3] = {25.0f, 60.0f, 200.0f};
+    for (int i = 0; i < 4000; ++i) { const float x = u(e); lp += a[kind] * (x - lp); const float y = kind == 0 ? x - hp : lp; if (kind == 0) hp += 0.3f * (x - hp); d[i] = y * std::exp(-(float)i / tau[kind]); }
+    float pk = 0; for (float f : d) pk = std::max(pk, std::fabs(f)); for (float& f : d) f *= 0.5f / pk; return d;
+}
+static double insideOutsideDb(int kind) {
+    const std::vector<float> h = kindOfHit(kind); double sum = 0; const int seeds = 12;
+    double outside = 0; { for (float x : h) outside += 2.0 * x * x; }
+    for (int k = 1; k <= seeds; ++k) {
+        CabinFilter f; f.configure(true); f.setInside(1.0f);
+        std::vector<float> w(2 * kSampleRate, 0.0f); f.process(w.data(), kSampleRate);
+        std::vector<float> d(2 * 22050, 0.0f); for (size_t i = 0; i < h.size(); ++i) d[2 * i] = d[2 * i + 1] = h[i];
+        f.processDirect(d.data(), 22050, 0x2545F491u * k + 3);
+        double e = 0; for (float x : d) e += (double)x * x; sum += e;
+    }
+    return 10.0 * std::log10((sum / seeds) / outside);
+}
+TEST(levels_a_hit_inside_the_cabin_is_about_as_loud_as_outside_whatever_its_pitch) {
+    // this is what keeps one fixed set of levels right: a bright crack, a mid crack and a dull thud all come out within a few dB of the open-air level
+    double lo = 1e9, hi = -1e9;
+    for (int kind = 0; kind < 3; ++kind) { const double db = insideOutsideDb(kind); lo = std::min(lo, db); hi = std::max(hi, db); CHECK(db > -3.5 && db < 4.5); }
+    CHECK(hi - lo < 6.0);                                                                // the low end is favoured a little (it comes through the floor), not by a lot
+}
+TEST(each_hit_gets_a_lane_of_its_own_while_the_others_are_still_ringing) {
+    CabinFilter f; f.configure(true);
+    bool seen[CabinFilter::kLanes] = {}; for (int i = 0; i < CabinFilter::kLanes; ++i) { const int l = f.pickLane(); CHECK(l >= 0 && l < CabinFilter::kLanes && !seen[l]); seen[l] = true; }
+    CHECK(f.nextSeed() != 0 && f.nextSeed() != f.nextSeed());
 }
 TEST(the_stone_ring_and_the_reflections_stay_finite_and_bounded) {
     CabinFilter f; f.configure(true); f.setInside(1.0f);

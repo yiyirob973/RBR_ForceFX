@@ -206,11 +206,7 @@ public:
         std::fill(out, out + 2 * (size_t)frames, 0.0f);
         for (auto& v : voices_) mixLoop(*v, out, frames);
         cabin.process(out, frames);                       // the tyre noise reaches the cabin through the air: muffled
-        if (dir_.size() < 2 * (size_t)frames) dir_.assign(2 * (size_t)frames, 0.0f);
-        std::fill(dir_.begin(), dir_.begin() + 2 * (size_t)frames, 0.0f);
-        mixShots(dir_.data(), frames);                    // stones, impacts, crashes hit the structure: they get the lighter cabin
-        cabin.processDirect(dir_.data(), frames);
-        for (int i = 0; i < 2 * frames; ++i) out[i] += dir_[i];
+        mixShots(out, frames);                            // stones, impacts, crashes hit the structure: each hit rings the cabin in its own way
         float m = master.load(), t = total.load();
         float pk = 0.0f;
         for (int i = 0; i < 2 * frames; ++i) { out[i] = std::max(-1.0f, std::min(1.0f, std::tanh(out[i] * m) * t)); pk = std::max(pk, std::fabs(out[i])); }
@@ -219,10 +215,10 @@ public:
     }
 
 private:
-    struct Shot { const std::vector<float>* data; double pos; float gl, gr, rate; };
+    struct Shot { const std::vector<float>* data; double pos; float gl, gr, rate; int lane = -1; };
     std::vector<std::unique_ptr<LoopVoice>> voices_;
     std::vector<Shot> shots_;
-    std::vector<float> dir_ = std::vector<float>(8192, 0.0f);    // the one-shots of this buffer, on their own so they get their own cabin
+    std::vector<float> lane_[CabinFilter::kLanes];               // the hits of this buffer, one lane for each so each rings the cabin its own way
     std::mutex mu_;
     std::atomic<float> peak_{0.0f};
     std::mt19937 rng_{777};
@@ -271,18 +267,27 @@ private:
 
     void mixShots(float* out, int frames) {
         std::lock_guard<std::mutex> lock(mu_);
+        constexpr int L = CabinFilter::kLanes;
+        float* lanes[L]; uint32_t seed[L] = {}; bool wrote[L] = {};
+        for (int l = 0; l < L; ++l) {
+            if (lane_[l].size() < 2 * (size_t)frames) lane_[l].assign(2 * (size_t)frames, 0.0f);
+            std::fill(lane_[l].begin(), lane_[l].begin() + 2 * (size_t)frames, 0.0f); lanes[l] = lane_[l].data();
+        }
         for (size_t k = shots_.size(); k-- > 0;) {
             Shot& sh = shots_[k];
+            if (sh.lane < 0) { sh.lane = cabin.pickLane(); seed[sh.lane] = cabin.nextSeed(); }     // a new hit: its own lane, tuned at random
+            float* dst = lanes[sh.lane]; wrote[sh.lane] = true;
             size_t n = sh.data->size(); double pos = sh.pos;
             for (int i = 0; i < frames && pos < (double)n - 1; ++i) {
                 size_t i0 = (size_t)pos;
                 float s = (*sh.data)[i0] + ((*sh.data)[i0 + 1] - (*sh.data)[i0]) * (float)(pos - i0);
-                out[2 * i] += s * sh.gl; out[2 * i + 1] += s * sh.gr;
+                dst[2 * i] += s * sh.gl; dst[2 * i + 1] += s * sh.gr;
                 pos += sh.rate;
             }
             sh.pos = pos;
             if (pos >= (double)n - 1) shots_.erase(shots_.begin() + k);
         }
+        cabin.processLanes(lanes, seed, wrote, frames, out);
     }
 };
 
@@ -430,17 +435,20 @@ public:
         if (!v || v->empty()) return;
         float g;
         switch (kind) {
-            case SoundEvent::StoneHit: g = stoneLevel_ * liveStone_.load(); break;
-            case SoundEvent::SuspSqueak: g = squeakLevel_ * liveSusp_.load(); break;
-            case SoundEvent::SuspBottom: g = bottomLevel_ * liveSusp_.load(); break;
+            case SoundEvent::StoneHit: g = stoneLevel_; break;
+            case SoundEvent::SuspSqueak: g = squeakLevel_; break;
+            case SoundEvent::SuspBottom: g = bottomLevel_; break;
             case SoundEvent::CrashLight: case SoundEvent::CrashMedium: case SoundEvent::CrashHeavy: case SoundEvent::CrashMetal:
-            case SoundEvent::CrashCrumple: case SoundEvent::CrashBranch: case SoundEvent::CrashGlass: g = crashLevel_ * liveImpact_.load(); break;
-            default: g = eventLevel_ * liveImpact_.load(); break;
+            case SoundEvent::CrashCrumple: case SoundEvent::CrashBranch: case SoundEvent::CrashGlass: g = crashLevel_; break;
+            default: g = eventLevel_; break;
         }
-        mixer_.playOneShot(&(*v)[rng_() % v->size()], gl * g, gr * g, rate);
+        // No two hits are the same: a little random pitch and level on stones and the suspension, the sounds that come in numbers.
+        auto u = [this]() { return (float)(rng_() / (double)rng_.max()) * 2.0f - 1.0f; };
+        float jr = 0.0f, jg = 0.0f;
+        if (kind == SoundEvent::StoneHit) { jr = 0.08f * u(); jg = 0.20f * u(); }
+        else if (kind == SoundEvent::SuspSqueak || kind == SoundEvent::SuspBottom) { jr = 0.05f * u(); jg = 0.10f * u(); }
+        mixer_.playOneShot(&(*v)[rng_() % v->size()], gl * g * (1.0f + jg), gr * g * (1.0f + jg), rate * (1.0f + jr));
     }
-    // Live multipliers from the in-game menu, applied on top of StoneLevel / EventLevel. Safe to call from any thread.
-    void setLiveLevels(float stones, float impacts, float suspension = 1.0f) { liveStone_ = stones; liveImpact_ = impacts; liveSusp_ = suspension; }
     void silence() override {
         for (int w = 0; w < 4; ++w)
             for (size_t i = 0; i < wheel_[w].size(); ++i) { set(wheel_[w], (int)i, 0, 0, 1); set(slide_[w], (int)i, 0, 0, 1); set(squeal_[w], (int)i, 0, 0, 1); }
@@ -453,8 +461,7 @@ private:
         v[i]->tgtL = gl; v[i]->tgtR = gr; v[i]->rate = rate;
     }
     Mixer& mixer_; const SoundBank& bank_;
-    float eventLevel_ = 1.0f, stoneLevel_ = 2.0f, squeakLevel_ = 1.0f, bottomLevel_ = 1.0f, rumbleLevel_ = 1.0f, crashLevel_ = 1.0f;
-    std::atomic<float> liveStone_{1.0f}, liveImpact_{1.0f}, liveSusp_{1.0f};
+    float eventLevel_ = 1.5f, stoneLevel_ = 0.55f, squeakLevel_ = 0.2f, bottomLevel_ = 0.27f, rumbleLevel_ = 1.0f, crashLevel_ = 1.5f;
     std::unique_ptr<MaterialTable> ownTable_; std::unique_ptr<SoundSetMap> own_;
     const SoundSetMap* map_ = nullptr;
     std::vector<LoopVoice*> wheel_[4], slide_[4], squeal_[4];

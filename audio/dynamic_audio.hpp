@@ -135,11 +135,11 @@ public:
         if (s_) remakeController();
     }
 
-    // Live debris and impact multipliers from the menu (1 = as set in [Audio] of ForceFX.ini). Safe from any thread.
-    void setLevels(float debris, float impacts, float suspension) {
-        liveDebris_ = debris; liveImpacts_ = impacts; liveSusp_ = suspension;
+    // The one loudness control, from the menu (1 = as balanced inside the plugin): the output gain, applied last. Safe from any thread.
+    void setVolume(float volume) {
+        liveVolume_ = volume;
         std::lock_guard<std::mutex> lk(mu_);
-        if (s_) s_->sink->setLiveLevels(debris, impacts, suspension);
+        if (s_) s_->mixer->total = s_->settings.totalGain * volume;
     }
 
     // A tyre hit (or left) standing water: plays the splash, panned to that tyre, louder and lower the harder it hit (0..1).
@@ -242,7 +242,7 @@ private:
         st.drivetrain = drive_.load(); st.wheelbase = wheelbase_.load(); st.cgToFront = cgToFront_.load(); st.trackWidth = trackWidth_.load();
     }
     std::atomic<bool> speedKph_{true};
-    std::atomic<float> liveDebris_{1.0f}, liveImpacts_{1.0f}, liveSusp_{1.0f};
+    std::atomic<float> liveVolume_{1.0f};
     int lastCamType_ = -2;
     std::atomic<long long> lastFrameNs_{0};
     long long nextDebugNs_ = 0;
@@ -265,8 +265,8 @@ private:
     long long frames_ = 0;
 
     void log(const std::string& s) { if (hooks_.log) hooks_.log(s); }
-    static constexpr float kSplashGain = 1.3f;    // the splash against the other one-shots
-    static constexpr float kWadeGain = 0.55f;     // the rolling water sound of one tyre in the water, at full speed
+    static constexpr float kSplashGain = 1.0f;    // the splash against the other one-shots (the cabin already lets it through)
+    static constexpr float kWadeGain = 0.35f;     // the rolling water sound of one tyre in the water, at full speed (about 1.4 x the rolling noise on gravel)
     std::atomic<int> splashLogs_{0};
 
     void teardown() {
@@ -315,12 +315,11 @@ private:
 
             s->mixer.reset(new Mixer());
             s->mixer->master = st.masterVolume;
-            s->mixer->total = st.totalGain;
+            s->mixer->total = st.totalGain * liveVolume_.load();
             s->mixer->cabin.configure(true);                  // the cabin of a rally car (cabin::Race): see cabin_dsp.hpp
             s->matTable.loadOverrides(dataDir + "materials.csv");
             s->sets.reset(new SoundSetMap(*s->bank, s->matTable, st));
             s->sink.reset(new MixerSink(*s->mixer, *s->bank, st, s->sets.get()));
-            s->sink->setLiveLevels(liveDebris_.load(), liveImpacts_.load(), liveSusp_.load());
             s->controller.reset(new AudioController(st, *s->sink));
             s->controller->setSurfaceMemory(&mem_);
             s->controller->materials().loadOverrides(dataDir + "materials.csv");
@@ -348,7 +347,6 @@ private:
                 log("Dynamic audio: " + std::to_string(s->sets->count()) + " sound sets (" + labels + (s->sets->count() > 8 ? ", ..." : "") + ")");
                 std::lock_guard<std::mutex> lk(mu_);
                 setsText_ = std::to_string(s->sets->count()) + " sound sets from " + std::to_string(s->bank->fileCount) + " files";
-                s->sink->setLiveLevels(liveDebris_.load(), liveImpacts_.load(), liveSusp_.load());
                 s_ = std::move(s);
                 crashesLogged_ = 0;
             }

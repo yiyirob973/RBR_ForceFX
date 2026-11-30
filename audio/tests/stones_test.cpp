@@ -154,7 +154,7 @@ TEST(without_the_game_surface_the_telemetry_decides_alone) {
 TEST(there_is_no_stone_rate_setting_any_more) {
     std::string p = (std::filesystem::temp_directory_path() / "legacy_rate.ini").string();
     { std::ofstream f(p); f << "StoneRate = 500\nStoneLevel = 3\n"; }
-    Settings s = ff(); CHECK(loadSettings(p, s)); CHECK(s.stoneLevel > 2.99 && s.stoneLevel < 3.01);        // the old key is ignored, the level still reads
+    Settings s = ff(); CHECK(loadSettings(p, s)); CHECK(s.stoneLevel == Settings().stoneLevel);        // the old keys are ignored: loudness is one control, AudioVolume
     FakeSurface m; for (int& i : m.ids) i = 1;
     CHECK(run(25.0, 25.0, 0.5f, 0.5f, 30.0, s, 1, &m) == run(25.0, 25.0, 0.5f, 0.5f, 30.0, s, 1, &m));
     std::filesystem::remove(p);
@@ -179,12 +179,12 @@ static void writeTestWav(const std::string& path, int samples, double amp) {    
     f.write("data", 4); w32(samples * 2); f.write((const char*)d.data(), samples * 2);
 }
 // Peak output after triggering one stone through a real mixer and sink.
-static float stonePeak(double stoneLevel, float live) {
+static float stonePeak(double stoneLevel) {
     std::string dir = (std::filesystem::temp_directory_path() / "stone_level_test").string();
     std::filesystem::remove_all(dir); std::filesystem::create_directories(dir);
     writeTestWav(dir + "/debris_stone_1.wav", 4000, 0.8);
     SoundBank bank; bank.load(dir); Settings st; st.stoneLevel = stoneLevel; Mixer mixer; mixer.master = 0.2f;   // low drive keeps the soft limiter linear
-    MixerSink sink(mixer, bank, st); sink.setLiveLevels(live, 1.0f);
+    MixerSink sink(mixer, bank, st);
     sink.trigger(SoundEvent::StoneHit, 0, 0.5f, 0.5f, 1.0f);
     std::vector<float> buf(2 * 512); float peak = 0;
     for (int i = 0; i < 4; ++i) { mixer.read(buf.data(), 512); for (float x : buf) peak = std::max(peak, std::fabs(x)); }
@@ -192,40 +192,50 @@ static float stonePeak(double stoneLevel, float live) {
     return peak;
 }
 TEST(stone_level_scales_the_stone_loudness) {
-    float base = stonePeak(1.0, 1.0f), loud = stonePeak(2.0, 1.0f), off = stonePeak(0.0, 1.0f);
+    float base = stonePeak(1.0), loud = stonePeak(2.0), off = stonePeak(0.0);
     CHECK(base > 0.001f);
     CHECK(loud > 1.6f * base && loud < 2.4f * base);
     CHECK(off < 1e-6f);
 }
-TEST(live_menu_multiplier_stacks_on_the_ini_level) {
-    float base = stonePeak(1.0, 1.0f), half = stonePeak(1.0, 0.5f), triple = stonePeak(1.0, 3.0f);
-    CHECK(half > 0.4f * base && half < 0.6f * base);
-    CHECK(triple > 2.5f * base);
+TEST(no_two_stones_are_the_same_loudness_and_pitch) {
+    std::string dir = (std::filesystem::temp_directory_path() / "stone_vary_test").string();
+    std::filesystem::remove_all(dir); std::filesystem::create_directories(dir);
+    writeTestWav(dir + "/debris_stone_1.wav", 4000, 0.8);
+    SoundBank bank; bank.load(dir); Settings st; Mixer mixer; mixer.master = 0.2f;
+    MixerSink sink(mixer, bank, st);
+    std::vector<float> buf(2 * 512); float lo = 1e9f, hi = 0.0f; std::vector<size_t> lengths;
+    for (int k = 0; k < 40; ++k) {
+        sink.trigger(SoundEvent::StoneHit, 0, 0.5f, 0.5f, 1.0f);
+        float peak = 0; size_t n = 0;
+        for (int i = 0; i < 20 && mixer.activeShots() > 0; ++i) { mixer.read(buf.data(), 512); n += 512; for (float x : buf) peak = std::max(peak, std::fabs(x)); }
+        lo = std::min(lo, peak); hi = std::max(hi, peak); lengths.push_back(n);
+    }
+    CHECK(lo > 0.001f && hi > 1.2f * lo && hi < 1.6f * lo);                              // a little different each time, never wildly
+    CHECK(*std::max_element(lengths.begin(), lengths.end()) > *std::min_element(lengths.begin(), lengths.end()));   // and not the same pitch (length)
+    std::filesystem::remove_all(dir);
 }
-TEST(stone_level_ini_key_is_read_and_clamped) {
+TEST(the_old_level_keys_are_ignored_loudness_is_one_control) {
     std::string p = (std::filesystem::temp_directory_path() / "stone_level.ini").string();
-    { std::ofstream f(p); f << "StoneLevel = 3.5\nEventLevel = 0.5\n"; }
-    Settings s; CHECK(loadSettings(p, s)); CHECK(s.stoneLevel > 3.49 && s.stoneLevel < 3.51); CHECK(s.eventLevel > 0.49 && s.eventLevel < 0.51);
-    { std::ofstream f(p); f << "StoneLevel = 99\n"; }
-    Settings s2; CHECK(loadSettings(p, s2)); CHECK(s2.stoneLevel <= 6.0);
-    { std::ofstream f(p); f << "# nothing\n"; }
-    Settings s3; CHECK(loadSettings(p, s3)); CHECK(s3.stoneLevel > 1.99 && s3.stoneLevel < 2.01);   // default is louder than the old shared level
+    { std::ofstream f(p); f << "StoneLevel = 3.5\nEventLevel = 0.5\nSqueakLevel = 3\nMasterVolume = 2\nTotalGain = 4\n"; }
+    Settings s; CHECK(loadSettings(p, s));
+    const Settings d;
+    CHECK(s.stoneLevel == d.stoneLevel && s.eventLevel == d.eventLevel && s.squeakLevel == d.squeakLevel && s.masterVolume == d.masterVolume && s.totalGain == d.totalGain);
     std::filesystem::remove(p);
 }
 
 TEST(settings_are_read_only_from_the_named_section) {
     std::string p = (std::filesystem::temp_directory_path() / "section.ini").string();
     { std::ofstream f(p);
-      f << "[ForceFX]\nStoneLevel = 5\nSpeedIsKph = 0\n"
-           "[Audio]   ; trailing comment\nStoneLevel = 1.5\nEventLevel = 0.5\n"
-           "[CameraInput]\nEventLevel = 3\n"; }
+      f << "[ForceFX]\nSquealStart = 2.5\nSpeedIsKph = 0\n"
+           "[Audio]   ; trailing comment\nSquealStart = 1.5\nSlideStart = 2\n"
+           "[CameraInput]\nSlideStart = 3\n"; }
     Settings s; CHECK(loadSettings(p, s, "Audio"));
-    CHECK(s.stoneLevel > 1.49 && s.stoneLevel < 1.51);       // not the 5 from [ForceFX]
-    CHECK(s.eventLevel > 0.49 && s.eventLevel < 0.51);       // not the 3 from the next section
+    CHECK(s.squealStart > 1.49 && s.squealStart < 1.51);     // not the 2.5 from [ForceFX]
+    CHECK(s.slideStart > 1.99 && s.slideStart < 2.01);       // not the 3 from the next section
     CHECK(s.speedIsKph);                                      // [ForceFX]'s SpeedIsKph=0 is not read here
-    Settings t; CHECK(loadSettings(p, t, "audio")); CHECK(t.stoneLevel > 1.49 && t.stoneLevel < 1.51);   // names are case-insensitive
-    Settings u; CHECK(loadSettings(p, u, "Missing")); CHECK(u.stoneLevel > 1.99 && u.stoneLevel < 2.01);  // no such section: defaults
-    Settings v; CHECK(loadSettings(p, v)); CHECK(v.eventLevel > 2.99 && v.eventLevel < 3.01);             // no section named: every line, last one wins
+    Settings t; CHECK(loadSettings(p, t, "audio")); CHECK(t.squealStart > 1.49 && t.squealStart < 1.51);   // names are case-insensitive
+    Settings u; CHECK(loadSettings(p, u, "Missing")); CHECK(u.squealStart == Settings().squealStart);       // no such section: defaults
+    Settings v; CHECK(loadSettings(p, v)); CHECK(v.slideStart > 2.99 && v.slideStart < 3.01);              // no section named: every line, last one wins
     CHECK(!loadSettings(p + ".nope", s, "Audio"));
     std::filesystem::remove(p);
 }

@@ -209,7 +209,7 @@ TEST(crashes_can_be_switched_off_and_tuned) {
     CHECK(driveCrash(s, -12 * G, off) == 0);
     CrashSink strict; Settings t; t.crashMinG = 12.0;
     CHECK(driveCrash(t, -6 * G, strict) == 0);
-    CHECK(Settings().enableCrashes && Settings().crashMinG == 3.0 && Settings().crashLevel == 1.0);
+    CHECK(Settings().enableCrashes && Settings().crashMinG == 3.0 && Settings().crashLevel == 1.5);
 }
 
 TEST(settings_are_read_from_the_ini_text_and_limited) {
@@ -219,9 +219,7 @@ TEST(settings_are_read_from_the_ini_text_and_limited) {
     applySetting(s, "CrashMinG", "5"); CHECK(s.crashMinG == 5.0);
     applySetting(s, "CrashMinG", "0.1"); CHECK(s.crashMinG == 1.0);       // limited: below 1 g ordinary driving would count
     applySetting(s, "CrashMinG", "99"); CHECK(s.crashMinG == 12.0);
-    applySetting(s, "CrashLevel", "2.5"); CHECK(s.crashLevel == 2.5);
-    applySetting(s, "CrashLevel", "-3"); CHECK(s.crashLevel == 0.0);
-    applySetting(s, "CrashLevel", "50"); CHECK(s.crashLevel == 6.0);
+    applySetting(s, "CrashLevel", "2.5"); CHECK(s.crashLevel == Settings().crashLevel);   // loudness is one control: AudioVolume
 }
 
 // ------------------------------------------------------------------ the sounds

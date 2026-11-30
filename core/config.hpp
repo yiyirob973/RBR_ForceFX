@@ -34,9 +34,7 @@ struct Config {
     float crashAdd = 0.15f;          // 0..1: the minimum extra push of a full-strength crash, a share of full torque
     float maxForceMul = ForceScale::kDefaultCap;   // 1..4: no combination of boosts ever scales RBR's force by more than this
     int   fxAudio = 0;               // dynamic audio (settings in the [Audio] section of ForceFX.ini); off until switched on
-    float audioDebris = 1.0f;        // 0..4 live multiplier on the stone / debris sounds (on top of StoneLevel in [Audio] of ForceFX.ini)
-    float audioImpact = 1.0f;        // 0..4 live multiplier on impacts and landings (on top of EventLevel)
-    float audioSusp = 1.0f;          // 0..4 live multiplier on suspension creaks and bottoming out (on top of SqueakLevel / BottomOutLevel)
+    float audioVolume = 1.0f;        // 0..2 the one loudness control of the plugin's audio (the balance between the sounds is fixed inside)
     int   fxCamera = 0;              // head movement in the cockpit camera (settings in the [Camera...] sections of ForceFX.ini)
     int   fxWindscreen = 0;          // rain, snow and mud on the windscreen; off by default. Its hooks are installed at startup, so switching it on needs a restart
 
@@ -141,7 +139,7 @@ inline void ClampConfig(Config& c) {
     c.crashBoost = clampf(c.crashBoost, 0.0f, 3.0f); c.crashAdd = clampf(c.crashAdd, 0.0f, 1.0f);
     c.maxForceMul = ForceScale::Cap(c.maxForceMul);
     c.fxAudio = c.fxAudio ? 1 : 0;
-    c.audioDebris = clampf(c.audioDebris, 0.0f, 4.0f); c.audioImpact = clampf(c.audioImpact, 0.0f, 4.0f); c.audioSusp = clampf(c.audioSusp, 0.0f, 4.0f);
+    c.audioVolume = clampf(c.audioVolume, 0.0f, 2.0f);
     c.fxCamera = c.fxCamera ? 1 : 0; c.fxWindscreen = c.fxWindscreen ? 1 : 0;
     c.fxWater = c.fxWater ? 1 : 0; c.waterGain = clampf(c.waterGain, 0.0f, 2.0f); c.waterHeavy = clampf(c.waterHeavy, 0.0f, 2.0f);
     c.fxWeight = c.fxWeight ? 1 : 0;

@@ -209,7 +209,7 @@ void SyncConfig(Config& c, const std::string& path, bool write) {
     I("OffsetGear", c.offGear); I("OffsetCarRoll", c.offCarRoll); I("OffsetVelHeave", c.offVelHeave);
     I("EnableWater", c.fxWater); F("WaterGain", c.waterGain); F("WaterHeaviness", c.waterHeavy);
     I("EnableWeightTransfer", c.fxWeight); F("WeightLightness", c.weightLight); F("WeightHeaviness", c.weightHeavy); F("WeightCornering", c.weightCorner);
-    I("EnableDynamicAudio", c.fxAudio); F("AudioDebrisLevel", c.audioDebris); F("AudioImpactLevel", c.audioImpact); F("AudioSuspensionLevel", c.audioSusp);
+    I("EnableDynamicAudio", c.fxAudio); F("AudioVolume", c.audioVolume);
     I("EnableCamera", c.fxCamera); I("EnableWindscreen", c.fxWindscreen);
     I("EnableSurfaceFeel", c.fxSurface); I("EnableLandingBoost", c.fxLandBoost); F("LandingBoost", c.landingBoost); F("LandingMinPush", c.landingAdd); F("LandingAirLevel", c.airLevel);
     F("EngineMinHz", c.engineMinHz); F("EngineMaxHz", c.engineMaxHz);
@@ -2208,7 +2208,7 @@ private:
         };
 
         m_audio.setActive(base.fxAudio != 0);
-        m_audio.setLevels(base.audioDebris, base.audioImpact, base.audioSusp);
+        m_audio.setVolume(base.audioVolume);
         while (m_run) {
             // Wait for a packet from either source (or 20 ms), then handle everything that has arrived.
             if (nWait) {
@@ -2244,7 +2244,7 @@ private:
                 ApplyProfile(base, prof, eff);
                 m_audio.setCar(eff.drivetrain, eff.wheelbase, eff.cgToFront, eff.trackWidth);
                 m_audio.setActive(base.fxAudio != 0);
-                m_audio.setLevels(base.audioDebris, base.audioImpact, base.audioSusp);
+                m_audio.setVolume(base.audioVolume);
             }
             if (m_audio.msSinceFrame() > 500) { if (!audioQuiet) { audioQuiet = true; m_audio.telemetryLost(); } }   // menus, pause, stage end, or packets that are not real telemetry: let the loops fade out
             else audioQuiet = false;
@@ -2413,9 +2413,7 @@ private:
         const float M = (float)kHardTotalMax;
         m_rows = {
             {"Dynamic audio",                    "EnableDynamicAudio", &Config::fxAudio,      nullptr,  0.0f,   1.0f, 1.0f, 'o', false},
-            {"Audio: debris level",              "AudioDebrisLevel",   nullptr, &Config::audioDebris, 0.0f,   4.0f, 0.1f,  'x', false},
-            {"Audio: impact / landing level",    "AudioImpactLevel",   nullptr, &Config::audioImpact, 0.0f,   4.0f, 0.1f,  'x', false},
-            {"Audio: suspension level",          "AudioSuspensionLevel", nullptr, &Config::audioSusp, 0.0f,   4.0f, 0.1f,  'x', false},
+            {"Audio: volume",                    "AudioVolume",        nullptr, &Config::audioVolume, 0.0f,   2.0f, 0.05f, 'x', false},
             {"Camera movement",                  "EnableCamera",       &Config::fxCamera,     nullptr,  0.0f,   1.0f, 1.0f, 'o', false},
             {"Windscreen effects (restart)",     "EnableWindscreen",   &Config::fxWindscreen, nullptr,  0.0f,   1.0f, 1.0f, 'o', false},
             // effect switches (turn effects off to feel the others on their own)
@@ -2528,9 +2526,7 @@ private:
         struct T { const char* k; const char* t; };
         static const T tips[] = {
             {"EnableDynamicAudio", "Plays tyre and ground sounds that follow each wheel: rolling noise, squeal, sliding, flying stones, bumps and landings, with the sound of each surface. Needs sound files in ForceFXAudio\\sounds; the mix levels are in the [Audio] section of ForceFX.ini. Off by default; loading takes a moment when you switch it on."},
-            {"AudioDebrisLevel",   "How loud the stones and debris thrown at the car are, on top of StoneLevel in [Audio] of ForceFX.ini. Changes apply while you drive."},
-            {"AudioImpactLevel",   "How loud bump impacts and landings are, on top of EventLevel in [Audio] of ForceFX.ini."},
-            {"AudioSuspensionLevel", "How loud suspension creaks and bottoming-out thumps are, on top of SqueakLevel and BottomOutLevel in [Audio] of ForceFX.ini."},
+            {"AudioVolume",        "How loud all of the plugin's sounds are (tyres, stones, bumps, creaks, water). x1.00 is the balance the plugin is built around; this is the only loudness control. Changes apply while you drive."},
             {"EnableCamera",       "Moves your head in the cockpit view with the car: leaning into braking and corners, nodding, bouncing over bumps and shaking on crashes and landings. Strength and everything else is in the [Camera] sections of ForceFX.ini (Intensity is the main one). Changes apply at once."},
             {"EnableWindscreen",   "Rain, snow and mud on the windscreen of the cockpit view, with wipers. It is off by default and is read at startup, so after switching it on restart RBR. Settings are in the [Windscreen] section of ForceFX.ini."},
             {"EnableEngine",       "Turns the engine vibration on or off. Handy for feeling what each effect does on its own."},

@@ -61,12 +61,14 @@ using PacketLayout = Telem::Layout;
 struct Settings {
     std::string soundsFolder;          // blank = "<plugin folder>\ForceFXAudio\sounds"
     int outputDevice = -1;             // -1 = default waveOut device
-    float masterVolume = 1.0f;
-    float totalGain = 1.0f;            // final output gain, applied after the soft limiter (linear, 1.0 = unchanged)
+    // LOUDNESS: there is one gain for all of the plugin's audio, AudioVolume in the menu (Config::audioVolume), applied last. How loud each sound is
+    // against the others is fixed here, balanced inside the cabin and in the open, and is not a setting.
+    float masterVolume = 1.0f;         // drive into the soft limiter
+    float totalGain = 1.0f;            // the output gain before the menu's AudioVolume (linear, 1.0 = unchanged)
     bool normalizeSounds = true;       // bring all sound files to a common loudness when loading
-    double eventLevel = 1.0, rumbleLevel = 1.0;   // impacts and landings, and road-edge rumble
-    double squeakLevel = 0.6, bottomLevel = 0.8;   // suspension creaks and bump-stop thumps
-    double stoneLevel = 2.0;           // stones and debris thrown at the car (separate from impacts: they are quick, light sounds that need more gain)
+    double eventLevel = 1.5, rumbleLevel = 1.0;   // impacts and landings, and road-edge rumble
+    double squeakLevel = 0.2, bottomLevel = 0.27;  // suspension creaks and bump-stop thumps
+    double stoneLevel = 0.55;          // stones and debris thrown at the car (separate from impacts: they are quick, light sounds)
     double loopBoost = 2.0;            // extra rolling-noise gain at full slip / very rough ground (0 = flat level)
     double loopLevel = 0.25, squealLevel = 0.5, slideLevel = 0.5;   // mix levels per tyre (each of 4 tyres has its own)
     // Where the squeal and the slide begin, in units of the tyre's grip limit (1 = the limit, from PeakSlipRatio / PeakSlipAngleDeg).
@@ -99,7 +101,7 @@ struct Settings {
          enableImpacts = true, enableLandings = true, enableRumble = true, enableSuspension = true;
     double impactMinVelocity = 0.35;
     bool enableCrashes = true;         // crash sounds: a tree, a big rock or a wall (see crash.hpp)
-    double crashMinG = 3.0, crashLevel = 1.0;   // body acceleration (g) that can be a crash; loudness (0-6)
+    double crashMinG = 3.0, crashLevel = 1.5;   // body acceleration (g) that can be a crash; how loud (fixed balance, not a setting)
     bool debugLog = false;
     bool startupBeep = true;           // short test tone when the plugin starts: proves the audio output path
 
@@ -126,16 +128,7 @@ inline void applySetting(Settings& s, const std::string& key, const std::string&
     auto dl = [&](double* arr) { auto p = split(v, ','); for (size_t i = 0; i < p.size() && i < 4; ++i) arr[i] = std::atof(p[i].c_str()); };
     if (key == "SoundsFolder") s.soundsFolder = v;
     else if (key == "OutputDevice") s.outputDevice = std::atoi(v.c_str());
-    else if (key == "MasterVolume") s.masterVolume = (float)d();
-    else if (key == "TotalGain") s.totalGain = (float)clampd(d(), 0.0, 8.0);
     else if (key == "NormalizeSounds") s.normalizeSounds = toBool(v);
-    else if (key == "LoopLevel") s.loopLevel = d();
-    else if (key == "EventLevel") s.eventLevel = clampd(d(), 0.0, 4.0);
-    else if (key == "StoneLevel") s.stoneLevel = clampd(d(), 0.0, 6.0);
-    else if (key == "RumbleLevel") s.rumbleLevel = clampd(d(), 0.0, 4.0);
-    else if (key == "LoopRoughBoost") s.loopBoost = clampd(d(), 0.0, 10.0);
-    else if (key == "SquealLevel") s.squealLevel = d();
-    else if (key == "SlideLevel") s.slideLevel = d();
     else if (key == "SquealStart") s.squealStart = clampd(d(), 0.1, 3.0);
     else if (key == "SlideStart") s.slideStart = clampd(d(), 0.2, 4.0);
     else if (key == "CabinCameraMin") s.cabinTypeLo = (int)clampd(d(), 0.0, 99.0);
@@ -154,7 +147,6 @@ inline void applySetting(Settings& s, const std::string& key, const std::string&
     else if (key == "PeakSlipRatio") dl(s.peakSlipRatio);
     else if (key == "PeakSlipAngleDeg") dl(s.peakSlipAngleDeg);
     else if (key == "SurfaceNames") { auto p = split(v, ','); for (size_t i = 0; i < p.size() && i < 4; ++i) s.surfaceNames[i] = p[i]; }
-    else if (key == "ClassVolume") { auto p = split(v, ','); for (size_t i = 0; i < p.size() && i < 4; ++i) s.classVolume[i] = (float)std::atof(p[i].c_str()); }
     else if (key == "EnableWheelLoops") s.enableWheelLoops = toBool(v);
     else if (key == "EnableSlide") s.enableSlide = toBool(v);
     else if (key == "EnableSqueal") s.enableSqueal = toBool(v);
@@ -163,12 +155,9 @@ inline void applySetting(Settings& s, const std::string& key, const std::string&
     else if (key == "EnableLandings") s.enableLandings = toBool(v);
     else if (key == "EnableRumble") s.enableRumble = toBool(v);
     else if (key == "EnableSuspension") s.enableSuspension = toBool(v);
-    else if (key == "SqueakLevel") s.squeakLevel = clampd(d(), 0.0, 6.0);
-    else if (key == "BottomOutLevel") s.bottomLevel = clampd(d(), 0.0, 6.0);
     else if (key == "ImpactMinVelocity") s.impactMinVelocity = d();
     else if (key == "EnableCrashes") s.enableCrashes = toBool(v);
     else if (key == "CrashMinG") s.crashMinG = clampd(d(), 1.0, 12.0);
-    else if (key == "CrashLevel") s.crashLevel = clampd(d(), 0.0, 6.0);
     else if (key == "DebugLog") s.debugLog = toBool(v);
     else if (key == "StartupBeep") s.startupBeep = toBool(v);
 }

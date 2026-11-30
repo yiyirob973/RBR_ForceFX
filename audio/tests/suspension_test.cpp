@@ -115,7 +115,7 @@ TEST(switching_the_suspension_sounds_off_silences_both) {
 TEST(there_are_no_rate_settings_and_old_keys_are_ignored) {
     std::string p = "/tmp/susp_legacy.ini";
     { FILE* f = fopen(p.c_str(), "w"); fputs("SqueakSensitivity = 4\nBottomOutRatio = 1.2\nSqueakLevel = 0.9\n", f); fclose(f); }
-    Settings s; CHECK(loadSettings(p, s)); CHECK(s.squeakLevel > 0.89 && s.squeakLevel < 0.91);
+    Settings s; CHECK(loadSettings(p, s)); CHECK(s.squeakLevel == Settings().squeakLevel);   // the old level key is ignored too: loudness is one control, AudioVolume
     Drive a(25.0, s), b; a.run(12.0, steady, quiet); b.run(12.0, steady, quiet);
     auto corner = [](Drive& d) { d.run(10.0, [](int w, double) { return (w % 2 == 0) ? 4900.0f : 2100.0f; }, [](int, double) { return 0.08f; }); };
     corner(a); corner(b);

@@ -43,9 +43,11 @@ constexpr double kStructureLowpassHz = 230.0;                    // the structur
 constexpr double kModalHz[12] = {310.0, 520.0, 760.0, 1130.0, 1480.0, 1960.0, 2450.0, 3100.0, 3800.0, 4700.0, 5900.0, 7400.0};
 constexpr double kDispersionHz[6] = {800.0, 900.0, 1000.0, 1300.0, 1600.0, 2000.0};
 constexpr double kModalKappa = 0.25;     // the level one resonance reaches on noise, against the noise itself
-constexpr double kModalMix = 0.5;        // the ring added to the hit
+constexpr double kModalMix = 0.2;        // the ring added to the hit: about a quarter of the hit's own energy, so the hit stays what it is
 constexpr double kDebrisSend = 2.0;      // what a stone sends into the reflections against the airborne sound: +6 dB
-constexpr double kDirectGainDb = 3.0;                            // a stone on the floor is right under you: a little more level inside the car
+constexpr double kDirectGainDb = 1.0;                            // the hit itself, inside the car (the calibration is in cabin_test.cpp)
+constexpr double kDirectShelfDb = 1.0;                           // the low end of a hit, on average (it varies from hit to hit)
+constexpr double kDirectRoom = 0.5;                              // how much of the reflections a hit gets back
 
 // The camera types the game reports (read from its memory) that are inside the car. The cockpit family is 3 to 6 (5 is the interior view).
 constexpr int kTypeLo = 3, kTypeHi = 6;

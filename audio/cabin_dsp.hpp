@@ -124,19 +124,10 @@ public:
             slp1_[c] = Biquad(); slp2_[c] = Biquad(); slp1_[c].lowpass(cabin::kStructureLowpassHz, 0.5412); slp2_[c].lowpass(cabin::kStructureLowpassHz, 1.3066);   // 4th order
             lp1_[c] = OnePole(); lp2_[c] = OnePole(); coinc_[c] = Biquad();
             for (int k = 0; k < 4; ++k) mode_[c][k] = Biquad();
-            dshelf_[c] = Biquad(); dshelf_[c].lowShelf(250.0, 3.0);
-            dlp_[c] = Biquad(); dlp_[c].lowpass(6500.0, 0.7071);
-            for (int k = 0; k < 6; ++k) { disp_[c][k] = AllpassFirst(); disp_[c][k].set(cabin::kDispersionHz[k]); }
-            for (int k = 0; k < 12; ++k) {
-                const double q = p.debrisQ * (0.85 + 0.15 * (k % 3));              // a spread of dampings across the modes
-                const double f = cabin::kModalHz[k] * (c == 0 ? 1.0 : 1.02);        // a little different per ear
-                modal_[c][k] = Biquad(); modal_[c][k].bandpass(f, q);
-                modalG_[k] = (float)(cabin::kModalKappa / std::sqrt(2.0 * f / (q * kSampleRate)));
-            }
         }
         air_.init(p); direct_.init(p);
         paramsAmt_ = -1.0f; updateParams(1.0f); paramsAmt_ = -1.0f;
-        dgain_ = (float)std::pow(10.0, cabin::kDirectGainDb / 20.0);
+        for (int l = 0; l < kLanes; ++l) { lane_[l] = Lane(); retune(l, 0x9E3779B9u * (uint32_t)(l + 1)); }
     }
     // How inside the car the listener is, 0..1 (the camera view): 0 leaves the sound alone, 1 is the full cabin. Safe from any thread.
     void setInside(float a) { target_ = std::min(1.0f, std::max(0.0f, std::isfinite(a) ? a : 1.0f)); }
@@ -168,26 +159,61 @@ public:
         }
     }
 
-    // The sounds that hit the car's own structure (stones, impacts, crashes): through the dispersion all-pass cascade into a bank of high-Q
-    // resonances, with a higher send into the reflections. Same camera view as process(), which must run first on each buffer.
-    // Nothing is done outside the car or with the cabin off.
-    void processDirect(float* out, int frames) {
-        if (!enabled || amt_ <= 0.0005f) return;
+    // The sounds that hit the car's own structure (stones, impacts, crashes). Each hit gets a lane of its own, retuned at random when the hit
+    // starts (which modes ring, how long, how bright, how big the chirp), so no two stones sound the same: a fixed set of resonances makes
+    // every hit ring like the same board. A lane's sound goes through the dispersion all-pass cascade (the bright click first, the low thump a
+    // few ms later) into a bank of high-Q resonances, and the sum sends more into the reflections than the airborne sound does.
+    // Nothing is done outside the car or with the cabin off: the hits are just added. Same camera view as process(), which must run first.
+    static constexpr int kLanes = 6, kModes = 12;
+    // The lane for a hit that is starting: the one that has been quiet the longest. Call from the audio thread only.
+    int pickLane() {
+        int best = 0; for (int l = 1; l < kLanes; ++l) if (lane_[l].tail < lane_[best].tail) best = l;
+        lane_[best].tail = kTailSamples; return best;
+    }
+    // lanes[l]: the stereo interleaved hits of this buffer in lane l (zeros if none); seed[l] != 0: a new hit starts in lane l; wrote[l]: lane l has
+    // sound in this buffer. The result is ADDED to out.
+    void processLanes(float* const lanes[kLanes], const uint32_t seed[kLanes], const bool wrote[kLanes], int frames, float* out) {
+        if (frames <= 0) return;
+        const bool inside = enabled && amt_ > 0.0005f;
+        if (!inside) {
+            for (int l = 0; l < kLanes; ++l) { lane_[l].tail = 0; if (lanes[l] && wrote[l]) for (int i = 0; i < 2 * frames; ++i) out[i] += lanes[l][i]; }
+            return;
+        }
+        if (proc_.size() < 2 * (size_t)frames) { proc_.assign(2 * (size_t)frames, 0.0f); dry_.assign(2 * (size_t)frames, 0.0f); }
+        std::fill(proc_.begin(), proc_.begin() + 2 * (size_t)frames, 0.0f); std::fill(dry_.begin(), dry_.begin() + 2 * (size_t)frames, 0.0f);
+        for (int l = 0; l < kLanes; ++l) {
+            if (!lanes[l]) continue;
+            Lane& L = lane_[l];
+            if (seed[l]) retune(l, seed[l]);
+            if (wrote[l]) L.tail = kTailSamples; else if (L.tail > 0) L.tail -= frames; else continue;
+            for (int i = 0; i < frames; ++i) {
+                for (int c = 0; c < 2; ++c) {
+                    const float x = lanes[l][2 * i + c];
+                    float d = x; for (int q = 0; q < 6; ++q) d = L.disp[c][q].process(d);
+                    float ring = 0; for (int q = 0; q < kModes; ++q) ring += L.g[q] * L.modal[c][q].process(d);
+                    dry_[2 * i + c] += x;
+                    proc_[2 * i + c] += L.dry * L.lp[c].process(L.shelf[c].process(d)) + L.mix * ring;
+                }
+            }
+        }
         const float a = amt_;
         for (int i = 0; i < frames; ++i) {
-            const float x[2] = {out[2 * i], out[2 * i + 1]};
-            float proc[2];
-            for (int c = 0; c < 2; ++c) {
-                float d = x[c];
-                for (int q = 0; q < 6; ++q) d = disp_[c][q].process(d);               // the bright click first, the low thump a few ms later
-                float ring = 0; for (int q = 0; q < 12; ++q) ring += modalG_[q] * modal_[c][q].process(d);
-                proc[c] = dgain_ * dlp_[c].process(dshelf_[c].process(d)) + (float)cabin::kModalMix * ring;
-            }
-            float l, r; direct_.process((float)cabin::kDebrisSend * 0.5f * (proc[0] + proc[1]), l, r);
-            proc[0] += l; proc[1] += r;
-            out[2 * i] = x[0] + (proc[0] - x[0]) * a; out[2 * i + 1] = x[1] + (proc[1] - x[1]) * a;
+            float l, r; direct_.process((float)cabin::kDebrisSend * 0.5f * (proc_[2 * i] + proc_[2 * i + 1]), l, r);
+            const float p0 = proc_[2 * i] + (float)cabin::kDirectRoom * l, p1 = proc_[2 * i + 1] + (float)cabin::kDirectRoom * r;
+            out[2 * i] += dry_[2 * i] + (p0 - dry_[2 * i]) * a; out[2 * i + 1] += dry_[2 * i + 1] + (p1 - dry_[2 * i + 1]) * a;
         }
     }
+    // One buffer of hits, in place: for a single stream of hits (and the tests). seed != 0 starts a new hit on lane 0.
+    void processDirect(float* buf, int frames, uint32_t seed = 0) {
+        if (frames <= 0) return;
+        std::vector<float> out(2 * (size_t)frames, 0.0f);
+        float* lanes[kLanes] = {buf, nullptr, nullptr, nullptr, nullptr, nullptr};
+        uint32_t seeds[kLanes] = {seed, 0, 0, 0, 0, 0}; bool wrote[kLanes] = {true, false, false, false, false, false};
+        processLanes(lanes, seeds, wrote, frames, out.data());
+        std::copy(out.begin(), out.end(), buf);
+    }
+    // The next seed for a hit, never 0.
+    uint32_t nextSeed() { seedState_ = seedState_ * 1664525u + 1013904223u; return seedState_ | 1u; }
 
 private:
     // A mild, asymmetric waveshaper (slope 1 at rest): sheet metal buzzing when it is driven hard.
@@ -196,6 +222,39 @@ private:
         static const float t0 = std::tanh(k * b), slope = k * (1.0f - t0 * t0);
         return (std::tanh(k * (x + b)) - t0) / slope;
     }
+    struct Lane {
+        Biquad modal[2][kModes], lp[2], shelf[2]; AllpassFirst disp[2][6];
+        float g[kModes] = {}, mix = 0.0f, dry = 1.0f; int tail = 0;
+    };
+    // Tunes a lane for a new hit, at random from `seed`. The low panel modes are heavily damped (the floor is underseal and plastic: a muted thump,
+    // not a ring); the plate modes above 1 kHz ring, each with its own frequency, damping and level; the whole thing varies from hit to hit.
+    void retune(int l, uint32_t seed) {
+        Lane& L = lane_[l];
+        uint32_t st = seed ? seed : 1u;
+        auto rnd = [&st]() { st ^= st << 13; st ^= st >> 17; st ^= st << 5; return (double)(st & 0xFFFFFF) / 16777216.0; };
+        for (int k = 0; k < 4; ++k) rnd();                                         // the first few draws of a xorshift are too alike
+        double f[kModes], q[kModes], w[kModes]; int n = 0;
+        for (; n < 3; ++n) { f[n] = 260.0 * std::pow(2.0, rnd()); q[n] = 8.0 + 8.0 * rnd(); w[n] = 0.6; }   // 260 to 520 Hz, damped
+        for (int tries = 0; n < kModes && tries < 400; ++tries) {
+            const double x = 1100.0 * std::pow(7500.0 / 1100.0, rnd()); bool ok = true;
+            for (int j = 3; j < n; ++j) if (std::fabs(std::log(x / f[j])) < 0.08) ok = false;     // no two plate modes within 8 %
+            if (ok) { f[n] = x; q[n] = p_.debrisQ * (0.4 + 0.9 * rnd()); w[n] = (0.5 + 0.5 * rnd()) * std::pow(x / 2000.0, -0.3); ++n; }
+        }
+        for (; n < kModes; ++n) { f[n] = 1100.0 * (1.0 + 0.5 * n); q[n] = p_.debrisQ; w[n] = 0.5; }    // (only if the draws kept clashing)
+        const double ear = 1.015 + 0.02 * rnd();                                   // a little different per ear
+        for (int c = 0; c < 2; ++c)
+            for (int k = 0; k < kModes; ++k) { L.modal[c][k] = Biquad(); L.modal[c][k].bandpass(f[k] * (c ? ear : 1.0), q[k]); }
+        for (int k = 0; k < kModes; ++k) L.g[k] = (float)(w[k] * cabin::kModalKappa / std::sqrt(2.0 * f[k] / (q[k] * kSampleRate)));
+        L.mix = (float)(cabin::kModalMix * (0.7 + 0.6 * rnd()));
+        const double chirp = 0.75 + 0.5 * rnd();                                   // how big the bending-wave chirp is
+        const double top = 6500.0 + 4500.0 * rnd(), shelfDb = cabin::kDirectShelfDb * (0.5 + rnd());
+        for (int c = 0; c < 2; ++c) {
+            for (int k = 0; k < 6; ++k) { L.disp[c][k] = AllpassFirst(); L.disp[c][k].set(cabin::kDispersionHz[k] * chirp); }
+            L.lp[c] = Biquad(); L.lp[c].lowpass(top, 0.7071); L.shelf[c] = Biquad(); L.shelf[c].lowShelf(250.0, shelfDb);
+        }
+        L.dry = (float)std::pow(10.0, cabin::kDirectGainDb / 20.0);
+    }
+
     // Everything that depends on how inside the car the listener is: the filters move, they do not crossfade.
     void updateParams(float a) {
         const double aa = std::min(1.0, std::max(0.0, (double)a));
@@ -216,8 +275,9 @@ private:
     Biquad slp1_[2], slp2_[2], mode_[2][4]; float modeG_[4] = {0, 0, 0, 0};   // structure-borne
     float side_ = 1.0f, paramsAmt_ = -1.0f;
     Spatializer air_;
-    Biquad dshelf_[2], dlp_[2], modal_[2][12]; AllpassFirst disp_[2][6]; float modalG_[12] = {}, dgain_ = 1.0f;   // debris
-    Spatializer direct_;
+    Lane lane_[kLanes]; Spatializer direct_;                          // debris
+    std::vector<float> proc_, dry_; uint32_t seedState_ = 12345u;
+    static constexpr int kTailSamples = (int)(0.5 * kSampleRate);       // a lane is left alone this long after its last hit
     float amt_ = 1.0f;                                                // until the camera view is known the cockpit is assumed
     std::atomic<float> target_{1.0f};
 };
