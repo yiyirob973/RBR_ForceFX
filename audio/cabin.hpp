@@ -1,7 +1,7 @@
 // The inside of the car, as far as the plugin's own sounds go. Pure logic, no Windows or audio access, tested in audio/tests/cabin_test.cpp.
 //
 // Nothing here is a setting you switch: when the camera is inside the car the sounds are heard through the cabin (muffled, boomy, with
-// short reflections); in a view outside the car that goes away. The camera view is read from the game; a view the plugin cannot read counts
+// short reflections); in a view outside the car that goes away, and in between the cabin changes continuously. The camera view is read from the game; a view the plugin cannot read counts
 // as inside, because the cockpit is where this is mostly played.
 #pragma once
 #include <algorithm>
@@ -10,13 +10,42 @@
 namespace ffx {
 namespace cabin {
 
-// How the cabin changes the sound. A small saloon's cabin keeps little above a kilohertz or two out of the tyre noise and boosts the
-// low end, with a boxy resonance around 140 Hz.
-constexpr double kLowpassHz = 1200.0;    // 4th order
-constexpr double kBassDb = 5.0;          // shelf under 250 Hz
-constexpr double kBoomDb = 3.0;          // the cabin's own resonance, 140 Hz
-constexpr double kReverb = 0.25;         // short reflections
-constexpr double kTrim = 0.9;            // what the cabin takes off the overall level
+// How a cabin changes the plugin's own sounds (tyres, road, stones, impacts, water; the engine is the game's). The numbers come from the
+// vibro-acoustics report on exterior-to-interior sound transmission; see cabin_dsp.hpp for how each one is used.
+//   - Airborne path: tyre and road noise comes in through the panels and glass. The mass law takes about 6 dB per octave off it above
+//     150 Hz (two one-pole low-passes approximate the slope), the glass and panel coincidence frequency lets a band through again (a
+//     peak), and the cabin is narrower than the outside world (the side signal is reduced).
+//   - Structure-borne path: the low end below about 250 Hz comes through the chassis and the cabin's own air modes (71, 118, 138 and
+//     149 Hz for a cabin of 2.4 x 1.45 x 1.15 m) ring it up: boomy.
+//   - Reflections: short early reflections (1 to 14 ms) and a small feedback delay network, whose decay time says how bare the cabin is.
+//   - Debris: a stone hits the structure and rings it (a bank of high-Q resonances), with the bending-wave chirp (the bright click
+//     arrives before the low thump), and sends more into the reflections than the airborne sound does.
+struct Profile {
+    double airLp1Hz, airLp2Hz;      // the two one-pole low-passes of the airborne path
+    double coincidenceHz, coincidenceDb, coincidenceQ;
+    double sideKeep;                // how much of the side (width) signal is kept inside: 1 = as wide as outside
+    double modeDb, modeQ;           // the cabin air modes' boost and their sharpness
+    double erDampHz;                // how bright the early reflections stay (glass: up to 8 kHz, upholstery: 1.5 to 2.5 kHz)
+    double t60;                     // reverb decay, seconds
+    double debrisQ;                 // how long a stone rings the structure (higher = a ringing ping, lower = a damped thud)
+};
+// A stripped motorsport shell (bare steel / carbon, Lexan, no carpet): the cabin of a rally car.
+constexpr Profile Race() { return Profile{650.0, 2600.0, 3800.0, 8.0, 5.0, 0.5, 9.0, 8.0, 9000.0, 0.19, 70.0}; }
+// A damped street interior (bitumen damping, carpet, laminated glass), kept for when a car needs it.
+constexpr Profile Street() { return Profile{350.0, 350.0, 3200.0, 3.0, 6.0, 0.4, 5.0, 4.0, 1800.0, 0.08, 22.0}; }
+
+constexpr double kModeHz[4] = {71.0, 118.0, 138.0, 149.0};      // the cabin's air modes: (1,0,0), (0,1,0), (1,1,0), (0,0,1)
+constexpr double kStructureLowpassHz = 230.0;                    // the structure-borne path: 24 dB per octave
+
+// Stones and impacts. The structure's resonances that a stone rings (a few of the plate and panel modes of floorpan and wheel arch), the
+// first-order all-pass stages whose group delay makes the bright click arrive before the low thump (1.5 to 3 ms apart), how strongly each
+// resonance rings, and how much of that ring is added to the hit.
+constexpr double kModalHz[12] = {310.0, 520.0, 760.0, 1130.0, 1480.0, 1960.0, 2450.0, 3100.0, 3800.0, 4700.0, 5900.0, 7400.0};
+constexpr double kDispersionHz[6] = {800.0, 900.0, 1000.0, 1300.0, 1600.0, 2000.0};
+constexpr double kModalKappa = 0.25;     // the level one resonance reaches on noise, against the noise itself
+constexpr double kModalMix = 0.5;        // the ring added to the hit
+constexpr double kDebrisSend = 2.0;      // what a stone sends into the reflections against the airborne sound: +6 dB
+constexpr double kDirectGainDb = 3.0;                            // a stone on the floor is right under you: a little more level inside the car
 
 // The camera types the game reports (read from its memory) that are inside the car. The cockpit family is 3 to 6 (5 is the interior view).
 constexpr int kTypeLo = 3, kTypeHi = 6;

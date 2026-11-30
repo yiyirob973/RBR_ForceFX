@@ -143,7 +143,7 @@ public:
     }
 
     // A tyre hit (or left) standing water: plays the splash, panned to that tyre, louder and lower the harder it hit (0..1).
-    // The splash is a short burst that has to stand out over the engine and the road in the cockpit, so it is played well above the other one-shots.
+    // The splash is a short burst that has to stand out over the engine and the road in the cockpit, so it is played above the other one-shots.
     // Safe to call from any thread.
     void splash(float strength, int tyre) {
         if (state_.load() != Running) { if (splashLogs_++ < 20) log("Dynamic audio: splash asked for but the audio is not running"); return; }
@@ -265,7 +265,7 @@ private:
     long long frames_ = 0;
 
     void log(const std::string& s) { if (hooks_.log) hooks_.log(s); }
-    static constexpr float kSplashGain = 1.8f;    // the splash against the other one-shots (measured: about 0.2 of full scale in the cockpit view at x1)
+    static constexpr float kSplashGain = 1.3f;    // the splash against the other one-shots
     static constexpr float kWadeGain = 0.55f;     // the rolling water sound of one tyre in the water, at full speed
     std::atomic<int> splashLogs_{0};
 
@@ -316,8 +316,7 @@ private:
             s->mixer.reset(new Mixer());
             s->mixer->master = st.masterVolume;
             s->mixer->total = st.totalGain;
-            s->mixer->cabin.configure(true, cabin::kLowpassHz, cabin::kBassDb, cabin::kReverb, cabin::kBoomDb);
-            s->mixer->cabin.setTrim(cabin::kTrim);
+            s->mixer->cabin.configure(true);                  // the cabin of a rally car (cabin::Race): see cabin_dsp.hpp
             s->matTable.loadOverrides(dataDir + "materials.csv");
             s->sets.reset(new SoundSetMap(*s->bank, s->matTable, st));
             s->sink.reset(new MixerSink(*s->mixer, *s->bank, st, s->sets.get()));

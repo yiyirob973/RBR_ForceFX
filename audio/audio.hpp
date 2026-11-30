@@ -17,10 +17,10 @@
 #include <vector>
 #include "core.hpp"
 #include "cabin.hpp"
+#include "cabin_dsp.hpp"
 
 namespace ffx {
 
-constexpr int kSampleRate = 44100;
 
 // Loads a WAV (PCM 8/16/24/32-bit or float32, any channel count, any rate) as mono float at `rate`.
 inline bool loadWav(const std::string& path, int rate, std::vector<float>& out, std::string& err) {
@@ -163,86 +163,6 @@ private:
     std::map<std::string, Variants> map_;
 };
 
-// What the car's interior does to the sound: tyre noise arrives muffled and bassy, through floor, seats and bodywork,
-// with short reflections inside the cabin. Low-pass (4th order) + low shelf + the cabin's boxy resonance + a tiny damped comb/all-pass "room".
-// How much of it is heard follows the camera view (setInside): fully in the cockpit, not at all outside, a short crossfade between. See cabin.hpp.
-struct Biquad {
-    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
-    float process(float x) { float y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y; }
-    void set(double B0, double B1, double B2, double A0, double A1, double A2) {
-        b0 = (float)(B0 / A0); b1 = (float)(B1 / A0); b2 = (float)(B2 / A0); a1 = (float)(A1 / A0); a2 = (float)(A2 / A0);
-    }
-    void lowpass(double fc, double q) {
-        double w = 2 * 3.14159265358979 * fc / kSampleRate, c = std::cos(w), al = std::sin(w) / (2 * q);
-        set((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al);
-    }
-    void peak(double fc, double gainDb, double q) {
-        double A = std::pow(10.0, gainDb / 40), w = 2 * 3.14159265358979 * fc / kSampleRate, c = std::cos(w), al = std::sin(w) / (2 * q);
-        set(1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A);
-    }
-    void lowShelf(double fc, double gainDb) {
-        double A = std::pow(10.0, gainDb / 40), w = 2 * 3.14159265358979 * fc / kSampleRate, c = std::cos(w);
-        double al = std::sin(w) / 2 * std::sqrt(2.0), sa = 2 * std::sqrt(A) * al;
-        set(A * ((A + 1) - (A - 1) * c + sa), 2 * A * ((A - 1) - (A + 1) * c), A * ((A + 1) - (A - 1) * c - sa),
-            (A + 1) + (A - 1) * c + sa, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - sa);
-    }
-};
-struct Comb {
-    std::vector<float> buf; size_t i = 0; float fb = 0.34f, damp = 0.35f, lp = 0;
-    void init(double ms, float feedback) { buf.assign((size_t)(ms * 0.001 * kSampleRate) + 1, 0.0f); i = 0; fb = feedback; lp = 0; }
-    float process(float x) { float y = buf[i]; lp = y * (1 - damp) + lp * damp; buf[i] = x + lp * fb; if (++i >= buf.size()) i = 0; return y; }
-};
-struct Allpass {
-    std::vector<float> buf; size_t i = 0;
-    void init(double ms) { buf.assign((size_t)(ms * 0.001 * kSampleRate) + 1, 0.0f); i = 0; }
-    float process(float x) { float b = buf[i]; buf[i] = x + b * 0.5f; if (++i >= buf.size()) i = 0; return b - x; }
-};
-class CabinFilter {
-public:
-    bool enabled = false;
-    void configure(bool on, double lowpassHz, double bassDb, double reverb, double boomDb = 0.0) {
-        enabled = on; wet_ = (float)std::min(std::max(reverb, 0.0), 0.8);
-        for (int c = 0; c < 2; ++c) {
-            lp1_[c].lowpass(std::max(lowpassHz, 500.0), 0.5412); lp2_[c].lowpass(std::max(lowpassHz, 500.0), 1.3066);
-            shelf_[c].lowShelf(250.0, bassDb);
-            boom_[c].peak(140.0, boomDb, 1.1);
-            const double d[2][3] = {{9.7, 13.1, 16.9}, {10.7, 14.3, 18.1}};   // slightly different per ear: a little width
-            for (int k = 0; k < 3; ++k) comb_[c][k].init(d[c][k], 0.34f);
-            ap_[c].init(3.1 + c * 0.7);
-        }
-    }
-    // How inside the car the listener is, 0..1 (the camera view): 0 leaves the sound alone, 1 is the full cabin. Safe from any thread.
-    void setInside(float a) { target_ = std::min(1.0f, std::max(0.0f, std::isfinite(a) ? a : 1.0f)); }
-    float inside() const { return amt_; }
-    void process(float* out, int frames) {
-        if (!enabled) return;
-        const float tgt = target_.load();
-        if (amt_ <= 0.0005f && tgt <= 0.0005f) { amt_ = 0.0f; return; }          // outside the car: the sound is left alone
-        const float k = 1.0f - std::exp(-1.0f / (0.12f * (float)kSampleRate));    // a camera switch crossfades over about a third of a second
-        for (int i = 0; i < frames; ++i) {
-            amt_ += (tgt - amt_) * k;
-            float dry[2], x[2] = {out[2 * i], out[2 * i + 1]};
-            for (int c = 0; c < 2; ++c) dry[c] = lp2_[c].process(lp1_[c].process(boom_[c].process(shelf_[c].process(x[c]))));
-            float send = 0.5f * (dry[0] + dry[1]);
-            for (int c = 0; c < 2; ++c) {
-                float r = 0; for (int q = 0; q < 3; ++q) r += comb_[c][q].process(send);
-                r = ap_[c].process(r * 0.33f);
-                const float proc = (dry[c] + wet_ * r) * (float)trim_;
-                out[2 * i + c] = x[c] + (proc - x[c]) * amt_;
-            }
-        }
-    }
-    void setTrim(double t) { trim_ = t; }
-private:
-    float wet_ = 0.2f;
-    double trim_ = 1.0;
-    float amt_ = 1.0f;                       // until the camera view is known the cockpit is assumed
-    std::atomic<float> target_{1.0f};
-    Biquad lp1_[2], lp2_[2], shelf_[2], boom_[2];
-    Comb comb_[2][3];
-    Allpass ap_[2];
-};
-
 struct LoopVoice {
     const SoundBank::Variants* variants = nullptr;
     int variant = 0;
@@ -285,8 +205,12 @@ public:
     void read(float* out, int frames) {
         std::fill(out, out + 2 * (size_t)frames, 0.0f);
         for (auto& v : voices_) mixLoop(*v, out, frames);
-        mixShots(out, frames);
-        cabin.process(out, frames);
+        cabin.process(out, frames);                       // the tyre noise reaches the cabin through the air: muffled
+        if (dir_.size() < 2 * (size_t)frames) dir_.assign(2 * (size_t)frames, 0.0f);
+        std::fill(dir_.begin(), dir_.begin() + 2 * (size_t)frames, 0.0f);
+        mixShots(dir_.data(), frames);                    // stones, impacts, crashes hit the structure: they get the lighter cabin
+        cabin.processDirect(dir_.data(), frames);
+        for (int i = 0; i < 2 * frames; ++i) out[i] += dir_[i];
         float m = master.load(), t = total.load();
         float pk = 0.0f;
         for (int i = 0; i < 2 * frames; ++i) { out[i] = std::max(-1.0f, std::min(1.0f, std::tanh(out[i] * m) * t)); pk = std::max(pk, std::fabs(out[i])); }
@@ -298,6 +222,7 @@ private:
     struct Shot { const std::vector<float>* data; double pos; float gl, gr, rate; };
     std::vector<std::unique_ptr<LoopVoice>> voices_;
     std::vector<Shot> shots_;
+    std::vector<float> dir_ = std::vector<float>(8192, 0.0f);    // the one-shots of this buffer, on their own so they get their own cabin
     std::mutex mu_;
     std::atomic<float> peak_{0.0f};
     std::mt19937 rng_{777};

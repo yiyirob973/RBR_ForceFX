@@ -48,22 +48,13 @@ static std::vector<float> tone(double hz, int frames) {
     return d;
 }
 static double rmsTail(const std::vector<float>& d) { double s = 0; size_t n = 0; for (size_t i = d.size() / 2; i < d.size(); ++i) { s += (double)d[i] * d[i]; ++n; } return std::sqrt(s / n); }
-static void setupFilter(CabinFilter& f) { f.configure(true, cabin::kLowpassHz, cabin::kBassDb, cabin::kReverb, cabin::kBoomDb); f.setTrim(cabin::kTrim); }
+static void setupFilter(CabinFilter& f) { f.configure(true); }
 
 TEST(outside_the_car_the_filter_leaves_the_sound_exactly_alone) {
     CabinFilter f; setupFilter(f); f.setInside(0.0f);
     std::vector<float> warm = tone(1000, 44100); f.process(warm.data(), 44100);          // let it settle outside
     std::vector<float> d = tone(3000, 4096), ref = d; f.process(d.data(), 4096);
     for (size_t i = 0; i < d.size(); ++i) CHECK(d[i] == ref[i]);
-}
-TEST(inside_the_car_the_top_end_is_cut_hard_and_the_low_end_is_kept) {
-    CabinFilter f; setupFilter(f); f.setInside(1.0f);
-    std::vector<float> hi = tone(5000, 44100), lo = tone(100, 44100), mid = tone(1000, 44100);
-    const double hi0 = rmsTail(hi), lo0 = rmsTail(lo), mid0 = rmsTail(mid);
-    f.process(hi.data(), 44100); CabinFilter g; setupFilter(g); g.setInside(1.0f); g.process(lo.data(), 44100); CabinFilter h; setupFilter(h); h.setInside(1.0f); h.process(mid.data(), 44100);
-    CHECK(rmsTail(hi) < 0.08 * hi0);                         // 5 kHz: well over 20 dB down
-    CHECK(rmsTail(mid) < 0.9 * mid0 && rmsTail(mid) > 0.2 * mid0);
-    CHECK(rmsTail(lo) > 1.2 * lo0);                          // the low end is boosted: boomy
 }
 TEST(a_view_switch_crossfades_without_clicks) {
     CabinFilter f; setupFilter(f); f.setInside(1.0f);
@@ -79,6 +70,117 @@ TEST(a_disabled_filter_does_nothing_and_it_starts_inside_for_a_view_not_yet_know
     for (size_t i = 0; i < d.size(); ++i) CHECK(d[i] == ref[i]);
     CabinFilter on; setupFilter(on); CHECK(on.inside() == 1.0f);
     on.setInside(kNaN); std::vector<float> e = tone(4000, 2048); on.process(e.data(), 2048); for (float x : e) CHECK(std::isfinite(x));
+}
+
+// ---------------------------------------------------------------------------------------------------- the cabin, as the report describes it
+static double gainDb(const cabin::Profile& p, double hz, float inside, bool side = false) {
+    CabinFilter f; f.configure(true, p); f.setInside(inside);
+    const int n = 2 * kSampleRate; std::vector<float> d(2 * (size_t)n);
+    for (int i = 0; i < n; ++i) { const float v = (float)(0.3 * std::sin(2.0 * 3.14159265358979 * hz * i / kSampleRate)); d[2 * i] = v; d[2 * i + 1] = side ? -v : v; }
+    std::vector<float> o = d; f.process(o.data(), n);
+    double a = 0, b = 0; for (size_t i = (size_t)n; i < o.size(); ++i) { a += (double)o[i] * o[i]; b += (double)d[i] * d[i]; }
+    return 10.0 * std::log10(a / b);
+}
+static double avgGainDb(const cabin::Profile& p, double hz, float inside) {              // a few nearby tones: the reflections make the response ripple
+    double a = 0; const double f[5] = {0.92, 0.96, 1.0, 1.04, 1.08}; for (double k : f) a += std::pow(10.0, gainDb(p, hz * k, inside) / 10.0);
+    return 10.0 * std::log10(a / 5.0);
+}
+TEST(inside_the_mass_law_cuts_the_top_and_the_cabin_modes_boost_the_low_end) {
+    const cabin::Profile r = cabin::Race();
+    CHECK(gainDb(r, 1000, 1.0f) < -3.0 && gainDb(r, 1000, 1.0f) > -14.0);
+    CHECK(avgGainDb(r, 8000, 1.0f) < -25.0);                                         // the top is well down
+    CHECK(avgGainDb(r, 5000, 1.0f) < avgGainDb(r, 1000, 1.0f) - 6.0);                // and it keeps falling with frequency
+    CHECK(gainDb(r, 71, 1.0f) > 6.0 && gainDb(r, 118, 1.0f) > 4.0);                  // the cabin's air modes ring the low end up: boomy
+    CHECK(gainDb(r, 71, 1.0f) > gainDb(r, 300, 1.0f) + 6.0);
+    for (double hz : {71.0, 118.0, 500.0, 3000.0}) CHECK(std::fabs(gainDb(r, hz, 0.0f)) < 1e-4);   // outside nothing changes
+}
+TEST(the_coincidence_peak_lets_a_band_through_again) {
+    cabin::Profile with = cabin::Race(), without = with; without.coincidenceDb = 0.0;
+    CHECK(avgGainDb(with, 3800, 1.0f) > avgGainDb(without, 3800, 1.0f) + 5.0);       // +8 dB at 3.8 kHz
+    CHECK(std::fabs(avgGainDb(with, 400, 1.0f) - avgGainDb(without, 400, 1.0f)) < 0.5);   // and nowhere near it
+}
+TEST(the_cabin_is_narrower_than_the_open_air) {
+    const cabin::Profile r = cabin::Race();
+    const double mid = avgGainDb(r, 400, 1.0f), side = [&] { double a = 0; for (double k : {0.92, 0.96, 1.0, 1.04, 1.08}) a += std::pow(10.0, gainDb(r, 400 * k, 1.0f, true) / 10.0); return 10.0 * std::log10(a / 5.0); }();
+    CHECK(side < mid - 3.0);                                                         // the side signal loses at least 3 dB more than the middle
+    CHECK(std::fabs(gainDb(r, 400, 0.0f, true)) < 1e-4);
+}
+TEST(a_street_interior_is_duller_and_less_boomy_than_a_stripped_race_shell) {
+    const cabin::Profile race = cabin::Race(), street = cabin::Street();
+    CHECK(avgGainDb(street, 2500, 1.0f) < avgGainDb(race, 2500, 1.0f) - 3.0);
+    CHECK(gainDb(street, 71, 1.0f) < gainDb(race, 71, 1.0f) - 2.0);                      // the cabin's lowest air mode: +9 dB sharp against +5 dB broad
+}
+TEST(the_cabin_moves_with_the_view_and_does_not_crossfade_against_itself) {
+    // a steady 1 kHz tone while the view goes from outside to inside: it only gets quieter, smoothly, with no dip below where it ends up
+    const cabin::Profile r = cabin::Race(); const double finalGain = std::pow(10.0, gainDb(r, 1000, 1.0f) / 20.0);
+    CabinFilter f; f.configure(true, r); f.setInside(0.0f);
+    std::vector<float> warm(2 * kSampleRate, 0.0f); f.process(warm.data(), kSampleRate);
+    f.setInside(1.0f);
+    const int n = kSampleRate; std::vector<float> d(2 * (size_t)n);
+    for (int i = 0; i < n; ++i) d[2 * i] = d[2 * i + 1] = (float)(0.3 * std::sin(2.0 * 3.14159265358979 * 1000.0 * i / kSampleRate));
+    f.process(d.data(), n);
+    const int win = kSampleRate / 100;                                                  // 10 ms
+    double lowest = 1e9, highest = 0;
+    for (int w = 0; w + win <= n; w += win) { double a = 0; for (int i = w; i < w + win; ++i) a += (double)d[2 * i] * d[2 * i]; const double rms = std::sqrt(a / win) / (0.3 / std::sqrt(2.0)); lowest = std::min(lowest, rms); highest = std::max(highest, rms); }
+    CHECK(lowest > 0.8 * finalGain);
+    CHECK(highest < 1.15);
+}
+TEST(the_early_reflections_start_at_about_1_ms_and_the_network_decays_in_the_set_time) {
+    Spatializer sp; sp.init(cabin::Race());
+    std::vector<float> L(kSampleRate), R(kSampleRate); float l, r;
+    for (int i = 0; i < kSampleRate; ++i) { sp.process(i == 0 ? 1.0f : 0.0f, l, r); L[i] = l; R[i] = r; }
+    int first = -1; for (int i = 0; i < kSampleRate && first < 0; ++i) if (std::fabs(L[i]) + std::fabs(R[i]) > 1e-6f) first = i;
+    CHECK(first >= (int)(0.0011 * kSampleRate) && first <= (int)(0.0014 * kSampleRate));    // the first reflection, 1.2 ms
+    double early = 0, late = 0; for (int i = 0; i < (int)(0.015 * kSampleRate); ++i) early += (double)L[i] * L[i] + (double)R[i] * R[i];
+    for (int i = (int)(0.015 * kSampleRate); i < (int)(0.030 * kSampleRate); ++i) late += (double)L[i] * L[i] + (double)R[i] * R[i];
+    CHECK(early > 1e-3 && late > 0.0);                                                   // the early reflections come first; the network follows
+    auto t60 = [](const cabin::Profile& p) {
+        Spatializer s; s.init(p); std::vector<double> e(kSampleRate); float a, b;
+        for (int i = 0; i < kSampleRate; ++i) { s.process(i == 0 ? 1.0f : 0.0f, a, b); e[i] = (double)a * a + (double)b * b; }
+        std::vector<double> edc(e.size()); double acc = 0; for (size_t i = e.size(); i-- > 0;) { acc += e[i]; edc[i] = acc; }
+        int t5 = -1, t25 = -1; for (size_t i = 0; i < e.size(); ++i) { const double db = 10.0 * std::log10(edc[i] / edc[0] + 1e-30); if (t5 < 0 && db < -5.0) t5 = (int)i; if (t25 < 0 && db < -25.0) { t25 = (int)i; break; } }
+        return t25 > t5 && t5 >= 0 ? 3.0 * (t25 - t5) / kSampleRate : -1.0;
+    };
+    const double race = t60(cabin::Race()), street = t60(cabin::Street());
+    CHECK(race > 0.10 && race < 0.26);                                                   // a stripped shell: about 0.19 s
+    CHECK(street > 0.03 && street < 0.14 && race > 1.5 * street);                        // a damped street interior is much shorter
+}
+TEST(the_dispersion_cascade_delays_the_low_end_of_a_click_by_a_few_ms) {
+    AllpassFirst ap[6]; for (int k = 0; k < 6; ++k) ap[k].set(cabin::kDispersionHz[k]);
+    auto phase = [&](double hz) {
+        for (auto& a : ap) a = AllpassFirst(); for (int k = 0; k < 6; ++k) ap[k].set(cabin::kDispersionHz[k]);
+        double sx = 0, cx = 0; const int n = 4 * kSampleRate;
+        for (int i = 0; i < n; ++i) { float v = (float)std::sin(2.0 * 3.14159265358979 * hz * i / kSampleRate); for (auto& a : ap) v = a.process(v);
+            if (i > kSampleRate) { sx += v * std::sin(2.0 * 3.14159265358979 * hz * i / kSampleRate); cx += v * std::cos(2.0 * 3.14159265358979 * hz * i / kSampleRate); } }
+        return std::atan2(cx, sx);
+    };
+    auto groupDelayMs = [&](double hz) { const double d = 8.0; double dp = phase(hz + d) - phase(hz); while (dp > 3.14159265358979) dp -= 2 * 3.14159265358979; while (dp < -3.14159265358979) dp += 2 * 3.14159265358979; return -1000.0 * dp / (2 * 3.14159265358979 * d); };   // the correlation gives minus the phase
+    const double low = groupDelayMs(200.0), high = groupDelayMs(6000.0);
+    CHECK(low - high > 1.4 && low - high < 3.2);                                         // the bright click first, the thump 1.5 to 3 ms later
+    for (int k = 0; k < 6; ++k) { AllpassFirst a; a.set(cabin::kDispersionHz[k]); CHECK(std::fabs(a.a) < 1.0f); }
+}
+// A stone: a short burst of noise.
+static std::vector<float> burst(int n = 200) { std::vector<float> d(2000, 0.0f); std::mt19937 e(11); std::uniform_real_distribution<float> u(-1.0f, 1.0f); for (int i = 0; i < n; ++i) d[i] = u(e) * std::exp(-(float)i / 40.0f); return d; }
+static double ringEnergy(const cabin::Profile& p, float inside, double fromMs, double toMs) {
+    CabinFilter f; f.configure(true, p); f.setInside(inside);
+    std::vector<float> w(2 * kSampleRate, 0.0f); f.process(w.data(), kSampleRate);
+    const std::vector<float> b = burst(); const int n = kSampleRate / 2; std::vector<float> d(2 * (size_t)n, 0.0f);
+    for (size_t i = 0; i < b.size(); ++i) d[2 * i] = d[2 * i + 1] = 0.8f * b[i];
+    f.process(d.data(), 0); f.processDirect(d.data(), n);
+    double e = 0; for (int i = (int)(fromMs * 0.001 * kSampleRate); i < (int)(toMs * 0.001 * kSampleRate); ++i) e += (double)d[2 * i] * d[2 * i] + (double)d[2 * i + 1] * d[2 * i + 1];
+    return e;
+}
+TEST(a_stone_rings_the_structure_longer_in_a_stripped_shell_than_in_a_damped_one) {
+    cabin::Profile ringing = cabin::Race(), dead = cabin::Race(); dead.debrisQ = 2.0;
+    const double a = ringEnergy(ringing, 1.0f, 25.0, 90.0), b = ringEnergy(dead, 1.0f, 25.0, 90.0);
+    CHECK(a > 1.5 * b);                                                                  // the modes are still ringing after the click is over
+    CHECK(ringEnergy(cabin::Street(), 1.0f, 25.0, 90.0) < a);                           // a damped cabin rings less
+    CHECK(ringEnergy(ringing, 1.0f, 25.0, 90.0) > 3.0 * ringEnergy(ringing, 0.0f, 25.0, 90.0) - 1e-9);   // and outside the car there is no cabin at all
+}
+TEST(the_stone_ring_and_the_reflections_stay_finite_and_bounded) {
+    CabinFilter f; f.configure(true); f.setInside(1.0f);
+    std::vector<float> d(2 * 4096, 0.0f); for (int k = 0; k < 40; ++k) { for (int i = 0; i < 4096; ++i) d[i] = (k % 7 == 0 && i < 300) ? 1.0f : 0.0f; f.process(d.data(), 2048); f.processDirect(d.data(), 2048);
+        for (float x : d) { CHECK(std::isfinite(x)); CHECK(std::fabs(x) < 40.0f); } }
 }
 
 // ---------------------------------------------------------------------------------------------------- the controller
@@ -132,4 +234,58 @@ TEST(the_rpm_is_read_from_the_packet_with_its_scale) {
     TelemetryFrame f; CHECK(parsePacket(pk.data(), pk.size(), 1.0, f, L)); CHECK(std::fabs(f.rpm - 6000.0f) < 1e-3f);
     L.rpm = -1; TelemetryFrame g; CHECK(parsePacket(pk.data(), pk.size(), 1.0, g, L)); CHECK(g.rpm == 0.0f);
 }
+// ---------------------------------------------------------------------------------------------------- stones and impacts hit the structure
+// A stone on the underside: a few milliseconds of bright, sharp click.
+static std::vector<float> stoneClick() {
+    std::vector<float> d(2000, 0.0f); std::mt19937 e(5); std::uniform_real_distribution<float> u(-1.0f, 1.0f); float hp = 0;
+    for (size_t i = 0; i < 200; ++i) { const float x = u(e); const float y = x - hp; hp += 0.35f * y; d[i] = y * std::exp(-(float)i / 40.0f); }   // roughly 1.5 kHz and up
+    return d;
+}
+static float clickPeak(float inside, bool throughMixer) {
+    SoundBank bank; bank.add("debris_stone", stoneClick());
+    Mixer m; Settings s; m.master = 1.0f; m.total = 1.0f;
+    m.cabin.configure(true); m.cabin.setInside(inside);
+    float buf[1024], pk = 0; const std::vector<float> c = stoneClick();            // the mixer keeps pointing at it while it plays
+    for (int b = 0; b < 100; ++b) m.read(buf, 512);                                 // let the view settle
+    if (throughMixer) { MixerSink sink(m, bank, s); sink.trigger(SoundEvent::StoneHit, 0, 0.8f, 0.8f, 1.0f); }
+    else m.playOneShot(&c, 0.8f, 0.8f, 1.0f);
+    for (int b = 0; b < 20; ++b) { m.read(buf, 512); for (float f : buf) pk = std::max(pk, std::fabs(f)); }
+    return pk;
+}
+TEST(a_stone_on_the_underside_stays_loud_inside_the_cabin) {
+    const float outside = clickPeak(0.0f, true), inside = clickPeak(1.0f, true);
+    CHECK(outside > 0.1f);
+    CHECK(inside > 0.45f * outside);                                                  // before, the 1.2 kHz low-pass left about 3 % of a click like this (peak 0.015 against 0.715)
+    CHECK(inside > 0.15f);
+}
+TEST(tyre_noise_is_still_muffled_inside_the_cabin) {
+    // a bright steady noise as a loop: the full cabin still takes the top off it
+    auto rms = [](float inside) {
+        SoundBank bank; std::vector<float> nz(44100); std::mt19937 e(9); std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+        float hp = 0; for (float& x : nz) { const float v = u(e); const float y = v - hp; hp += 0.2f * y; x = y; }
+        bank.add("gravel_loop", nz);
+        Mixer m; m.master = 1.0f; m.total = 1.0f;
+        m.cabin.configure(true); m.cabin.setInside(inside);
+        LoopVoice* v = m.addVoice(bank.get("gravel_loop")); v->tgtL = 0.5f; v->tgtR = 0.5f;
+        float buf[1024], acc = 0; int n = 0;
+        for (int b = 0; b < 100; ++b) { m.read(buf, 512); if (b > 60) for (float f : buf) { acc += f * f; ++n; } }
+        return std::sqrt(acc / n);
+    };
+    CHECK(rms(1.0f) < 0.5f * rms(0.0f));
+}
+TEST(outside_the_car_the_one_shots_are_left_alone_and_the_cabin_off_changes_nothing) {
+    const float a = clickPeak(0.0f, false);
+    SoundBank bank; Mixer m; m.master = 1.0f; m.total = 1.0f;                       // cabin never configured: off
+    float buf[1024], pk = 0; const std::vector<float> c = stoneClick(); m.playOneShot(&c, 0.8f, 0.8f, 1.0f);
+    for (int b = 0; b < 20; ++b) { m.read(buf, 512); for (float f : buf) pk = std::max(pk, std::fabs(f)); }
+    CHECK(std::fabs(a - pk) < 0.02f);
+}
+TEST(the_direct_path_never_makes_nan_or_blows_up) {
+    Mixer m; m.master = 1.0f; m.total = 1.0f;
+    m.cabin.configure(true); m.cabin.setInside(1.0f);
+    const std::vector<float> loud(4000, 1.0f); float buf[1024];
+    for (int k = 0; k < 40; ++k) m.playOneShot(&loud, 3.0f, 3.0f, 1.0f);
+    for (int b = 0; b < 40; ++b) { m.read(buf, 512); for (float f : buf) { CHECK(std::isfinite(f)); CHECK(std::fabs(f) <= 1.0f); } }
+}
+
 int main() { return mini::RunAll(); }

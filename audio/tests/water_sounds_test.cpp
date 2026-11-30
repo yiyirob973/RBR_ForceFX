@@ -168,9 +168,9 @@ static float playPeak(Mixer& m, int blocks) { float buf[1024], pk = 0; for (int 
 TEST(a_splash_is_clearly_audible_in_the_cockpit_view_even_for_a_wet_ford) {
     const SoundBank bank = bankWithRbrWater(); Mixer m; Settings s;
     m.master = s.masterVolume; m.total = s.totalGain;
-    m.cabin.configure(true, cabin::kLowpassHz, cabin::kBassDb, cabin::kReverb, cabin::kBoomDb); m.cabin.setTrim(cabin::kTrim); m.cabin.setInside(1.0f);
+    m.cabin.configure(true); m.cabin.setInside(1.0f);
     MixerSink sink(m, bank, s);
-    const float k = 0.55f, g = 1.8f * (0.30f + 0.70f * k);                       // what DynamicAudio::splash sends (kSplashGain = 1.8)
+    const float k = 0.55f, g = 1.3f * (0.30f + 0.70f * k);                       // what DynamicAudio::splash sends (kSplashGain = 1.3)
     sink.trigger(SoundEvent::Splash, 0, g * 0.8f, g * 0.8f, 1.15f - 0.30f * k);
     CHECK(playPeak(m, 80) > 0.3f);
 }
