@@ -43,7 +43,7 @@ If the output feels too strong, reduce **Total output** in the menu or lower `To
 
 ## Troubleshooting
 
-- **No telemetry:** Confirm that NGP UDP telemetry is enabled. Check the packet count in the ForceFX menu.
+- **No telemetry:** Confirm that NGP UDP telemetry is enabled. Check the packet count and source in the ForceFX menu.
 - **No force feedback:** Confirm force feedback is enabled in RBR and the correct wheel is selected. Reduce output if it feels too strong.
 - **Unexpected behaviour:** Check `ForceFX.log` beside the plugin DLL. For camera or windscreen issues, also include `ForceFXCamera.log`.
 
