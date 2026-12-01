@@ -329,4 +329,56 @@ TEST(a_wet_reading_never_makes_nan) {
     CHECK(std::isfinite(r.last.heavy) && std::isfinite(r.last.kick) && std::isfinite(r.last.splash[0]));
 }
 
+TEST(a_long_wet_stretch_is_not_a_ford_the_heavy_steering_fades_out) {
+    Water::Tracker t;
+    run(t, ground(20, 0, 0, 0, 0), 0.5f);
+    Run r = run(t, ground(20, 1, 1, 1, 1), 1.0f);                                  // onto wet tarmac at 72 km/h: a ford for now
+    CHECK(r.ins >= 1 && r.maxHeavy > 0.4f);
+    r = run(t, ground(20, 1, 1, 1, 1), 3.0f);                                      // 80 m later it is clearly a wet road, not a ford
+    r = run(t, ground(20, 1, 1, 1, 1), 8.0f);
+    CHECK(r.last.heavy < 0.02f && r.last.slosh[0] < 0.01f && r.last.slosh[1] < 0.01f);   // the water feel is gone ...
+    CHECK(r.events == 0);                                                          // ... with no splash on the way out
+    r = run(t, ground(20, 1, 1, 1, 1), 20.0f);
+    CHECK(r.events == 0 && r.maxHeavy < 0.02f);                                    // and it does not come back while the wet road goes on
+}
+TEST(the_fade_is_gradual_not_a_cut) {
+    Water::Tracker t;
+    run(t, ground(20, 0, 0, 0, 0), 0.5f);
+    run(t, ground(20, 1, 1, 1, 1), 3.05f);                                         // just before the limit (60 m)
+    Run r = run(t, ground(20, 1, 1, 1, 1), 0.3f);                                  // just after it
+    CHECK(r.last.heavy > 0.3f);                                                    // still most of the way on a third of a second later
+    r = run(t, ground(20, 1, 1, 1, 1), 1.5f);
+    CHECK(r.last.heavy < 0.3f && r.last.heavy > 0.0f);                             // easing out
+}
+TEST(after_a_long_wet_road_the_next_ford_works_again) {
+    Water::Tracker t;
+    run(t, ground(20, 0, 0, 0, 0), 0.5f);
+    run(t, ground(20, 1, 1, 1, 1), 12.0f);                                         // long wet stretch
+    run(t, ground(20, 0, 0, 0, 0), 2.0f);                                          // drier ground again (no splash for the long road itself)
+    const Run r = run(t, ground(20, 1, 1, 1, 1), 0.3f);                            // a real ford after it
+    CHECK(r.ins >= 1 && r.maxHeavy > 0.2f);
+}
+TEST(a_short_ford_is_unchanged_and_slow_fords_get_the_same_distance) {
+    Water::Tracker t;
+    run(t, ground(15, 0, 0, 0, 0), 0.5f);
+    run(t, ground(15, 1, 1, 1, 1), 3.0f);                                          // 45 m at 54 km/h
+    Run r = run(t, ground(15, 1, 1, 1, 1), 0.01f);
+    CHECK(r.last.heavy > 0.8f);                                                    // still fully a ford
+    r = run(t, ground(15, 0, 0, 0, 0), 0.02f);
+    CHECK(r.outs >= 1);                                                            // and it ends with its exit splash as before
+    Water::Tracker s;                                                              // creeping at 3 m/s: 60 m takes 20 s
+    run(s, ground(3, 0, 0, 0, 0), 0.5f);
+    r = run(s, ground(3, 1, 1, 1, 1), 15.0f);                                      // 45 m: still a ford (the steering is only lightly heavy at a crawl)
+    CHECK(r.last.immersion[0] > 0.8f);
+    r = run(s, ground(3, 1, 1, 1, 1), 15.0f);                                      // 90 m: a wet road
+    CHECK(r.last.immersion[0] < 0.2f);
+}
+TEST(standing_water_by_id_never_times_out) {
+    Water::ClearIds();
+    Water::Tracker t;
+    run(t, dry(20), 0.5f);
+    const Run r = run(t, wet(20, true, true, true, true), 20.0f);                  // 400 m of Water_Surface
+    CHECK(r.last.heavy > 0.8f && r.last.slosh[0] > 0.05f);
+}
+
 int main() { return mini::RunAll(); }

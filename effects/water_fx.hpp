@@ -15,7 +15,9 @@
 //   - A jump in the ground's wetness: the game gives every material a WaterFactor (0 dry, 0.5 damp, 1 wet; physics.lsp). A tyre that
 //     goes from dry or damp ground onto wet ground (dry gravel into a ford, a puddle on a dirt road) is in water until it leaves
 //     that wet ground again. Ground that is wet from the first reading (a rain stage) is just wet and does not count: there is no
-//     jump to see, so the wet road is left to the ordinary road feel.
+//     jump to see, so the wet road is left to the ordinary road feel. A ford is short: after kFordMaxM metres on the same wet ground
+//     (a long wet or icy stretch of road that follows a dry one) the tyre is simply on a wet road, the water feel fades away over a few
+//     seconds without a splash, and it can not start again until the tyre has been on drier ground. Standing water by id never times out.
 //
 // The vibration is delivered the same way as the road feel (three zero-mean sine bands riding on RBR's own force), and the kick on
 // entry is delivered the way the landing boost is (RBR's own force, scaled up for a moment), so the wheel only ever gets more or
@@ -35,6 +37,8 @@ constexpr int kWaterMaterialId = 157;     // "Water_Surface" in NGP's material t
 constexpr float kRef = 1800.0f;           // wheel units of a full splash at gain 1 (a full splash is a car at full speed hitting deep water)
 constexpr float kSloshMax = 0.35f;        // wading never gets above this share of a full splash: it lasts, a splash does not
 constexpr float kFordDepth = 0.85f;       // how deep a ford found by the wetness jump counts (standing Water_Surface counts 1)
+constexpr float kFordMaxM = 60.0f;        // a ford found by the wetness jump is no longer than this; beyond it the ground is just a wet road
+constexpr float kEaseTau = 1.5f;          // seconds the water feel takes to fade out of a ford that turned out to be a long wet road
 constexpr float kWetOn = 0.75f;           // a ground this wet (WaterFactor) is wet enough to be water once the car has driven onto it
 constexpr float kWetFrom = 0.55f;         // ... but only when the tyre was on ground this dry or drier just before
 constexpr float kKick = 0.45f;            // extra RBR force at the peak of a full splash, at gain 1 (0.45 = +45%)
@@ -151,10 +155,15 @@ public:
             const float f = in.wet[w];
             if (std::isfinite(f) && f >= 0.0f) {
                 if (wetSeen_[w]) {
-                    if (!ford_[w] && f >= kWetOn && wetPrev_[w] <= kWetFrom) ford_[w] = true;
+                    if (!ford_[w] && !wetRoad_[w] && f >= kWetOn && wetPrev_[w] <= kWetFrom) { ford_[w] = true; fordM_[w] = 0.0f; }
                     else if (ford_[w] && f < kWetOn) ford_[w] = false;
+                    if (wetRoad_[w] && f < kWetOn) wetRoad_[w] = false;                       // drier ground again: a later wet patch can be a ford
                 }
                 wetSeen_[w] = true; wetPrev_[w] = f;
+            }
+            if (ford_[w]) {
+                fordM_[w] += spd * dt;
+                if (fordM_[w] > kFordMaxM) { ford_[w] = false; wetRoad_[w] = true; easing_[w] = true; }   // not a ford: a long wet road, left to the road feel
             }
             dep[w] = std::max(c01(in.depth[w]), ford_[w] ? kFordDepth : 0.0f);
         }
@@ -166,14 +175,15 @@ public:
             if (init_) {
                 const bool wasIn = prev_[w] >= 0.5f, isIn = d >= 0.5f;
                 if (!wasIn && isIn && cool_[w] <= 0.0f) ev[w] = d * sf;                       // a tyre goes in
-                else if (wasIn && !isIn && cool_[w] <= 0.0f) ev[w] = kExitShare * prev_[w] * sf;   // a tyre comes out
+                else if (wasIn && !isIn && cool_[w] <= 0.0f && !easing_[w]) ev[w] = kExitShare * prev_[w] * sf;   // a tyre comes out (not when it only timed out)
                 if (in.landed && isIn) ev[w] = std::max(ev[w], std::max(0.4f * sf, c01(0.5f + 0.5f * in.landSev) * std::max(sf, 0.55f)));   // a landing in water
                 if (ev[w] >= kMinEvent) cool_[w] = kCooldown;
             }
             prev_[w] = d;
             // each tyre's share in the water: quick to go in, a little slower to drain
-            imm_[w] += (d - imm_[w]) * alphaFor(dt, d > imm_[w] ? 0.05f : 0.20f);
+            imm_[w] += (d - imm_[w]) * alphaFor(dt, d > imm_[w] ? 0.05f : (easing_[w] ? kEaseTau : 0.20f));
             if (!(imm_[w] > 0.0f)) imm_[w] = 0.0f;
+            if (easing_[w] && (d >= 0.5f || imm_[w] < 0.01f)) easing_[w] = false;                // the fade is over, or real water again
             o.immersion[w] = imm_[w];
             env_[w] = std::max(env_[w] * std::exp(-dt / 0.22f), ev[w] >= kMinEvent ? c01(ev[w]) : 0.0f);
             if (ev[w] >= kMinEvent && ev[w] > o.entry) { o.entry = c01(ev[w]); o.entryTyre = w; o.entryIn = d >= 0.5f; }
@@ -198,6 +208,9 @@ private:
     float wetPrev_[4] = {0, 0, 0, 0};            // the last known WaterFactor under each tyre
     bool wetSeen_[4] = {false, false, false, false};   // a first reading of the ground has been seen (the first one never starts a ford)
     bool ford_[4] = {false, false, false, false};      // this tyre drove from drier ground onto wet ground and is still on it
+    float fordM_[4] = {0, 0, 0, 0};                    // metres driven on that wet ground since the ford began
+    bool wetRoad_[4] = {false, false, false, false};   // the ford was too long to be one: this tyre is on a wet road until it finds drier ground
+    bool easing_[4] = {false, false, false, false};    // the water feel of such a ford is fading out (no exit splash)
 };
 
 // ---------------------------------------------------------------- delivery
