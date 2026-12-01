@@ -59,6 +59,7 @@
 #include "telemetry/telemetry_layout.hpp"   // where the fields are in an NGP packet: one table for the force feedback, the audio and the camera
 #include "ws_logic.hpp"
 #include "ws_art.hpp"
+#include "ws_rain.hpp"                  // the new rain-on-glass model and the game wiper stroke
 
 namespace ffx {
 namespace cam {
@@ -74,6 +75,7 @@ namespace {
 #include "fx/windscreen_simulation.inl"
 #include "fx/windscreen_drawing.inl"
 #include "fx/windscreen_wipers.inl"
+#include "fx/windscreen_gamewipers.inl"
 #include "fx/windscreen_hooks.inl"
 #include "fx/module.inl"
 }  // namespace cam

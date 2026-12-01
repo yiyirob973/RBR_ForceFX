@@ -41,6 +41,12 @@ public:
                 m_wind = t3; Logf("hook windscreen effects installed @ %p", t3);
             } else Note("hook windscreen effects FAILED @ %p", t3);
         }
+        if (wantD3D && g_cfg.wsGameWipers) {                            // the game's wiper object: real blade angles for the windscreen (read only, the original always runs)
+            void* t4 = (void*)absAddr(0x5F8720);
+            if (MH_CreateHook(t4, (void*)&hkWiperUpdate, (void**)&g_origWiperUpdate) == MH_OK && MH_EnableHook(t4) == MH_OK) {
+                m_wiper = t4; Logf("hook wiper update installed @ %p", t4);
+            } else { g_origWiperUpdate = nullptr; Note("hook wiper update FAILED @ %p", t4); }
+        }
         if (g_rawMethod < 2 || g_rawMethod > 4) Note("Method=%d in the ini is not valid (use 2, 3 or 4); using %d", g_rawMethod, g_cfg.method);
         m_ok = m_setCam && m_render;
         if (m_ok) { g_ready = true; Note("active (method %d, camera %s, windscreen %s)", g_cfg.method, cameraOn ? "on" : "off", windscreenOn ? "on" : "off"); }
@@ -106,6 +112,7 @@ public:
         if (!m_started || m_down) return;
         m_down = true; g_ready = false;
         if (m_wind) { MH_DisableHook(m_wind); MH_RemoveHook(m_wind); }
+        if (m_wiper) { MH_DisableHook(m_wiper); MH_RemoveHook(m_wiper); g_origWiperUpdate = nullptr; }
         if (m_render) { MH_DisableHook(m_render); MH_RemoveHook(m_render); }
         if (m_setCam) { MH_DisableHook(m_setCam); MH_RemoveHook(m_setCam); }
         if (m_mh) MH_Uninitialize();
@@ -114,6 +121,6 @@ public:
 
 private:
     bool m_started = false, m_down = false, m_ok = false, m_mh = false;
-    void* m_setCam = nullptr; void* m_render = nullptr; void* m_wind = nullptr;
+    void* m_setCam = nullptr; void* m_render = nullptr; void* m_wind = nullptr; void* m_wiper = nullptr;
 };
 
