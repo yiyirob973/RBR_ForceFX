@@ -187,7 +187,8 @@ public:
     }
     // spot: where on the car the hit lands (cabin::Spot), which tunes how it rings; itdMs: the far ear hears it this much later (positive: the
     // right ear), the cue that puts the hit to one side, besides the level difference.
-    void playOneShot(const std::vector<float>* data, float gl, float gr, float rate, const cabin::Spot& spot = cabin::Spot(), float itdMs = 0.0f) {
+    // shape (optional): play a slice of the sample, shaped (see stones::ShotShape); null = the whole sample as it is.
+    void playOneShot(const std::vector<float>* data, float gl, float gr, float rate, const cabin::Spot& spot = cabin::Spot(), float itdMs = 0.0f, const stones::ShotShape* shape = nullptr) {
         if (!data || data->size() < 2) return;
         if (!std::isfinite(gl) || !std::isfinite(gr) || !std::isfinite(rate)) return;   // a NaN here would poison the cabin filters for good
         rate = std::min(8.0f, std::max(0.05f, rate));
@@ -196,6 +197,17 @@ public:
         std::lock_guard<std::mutex> lock(mu_);
         if (shots_.size() >= 32) shots_.erase(shots_.begin());
         Shot sh{}; sh.data = data; sh.pos = 0.0; sh.gl = gl; sh.gr = gr; sh.rate = rate; sh.spot = spot; sh.delayL = itdMs < 0.0f ? -itdMs * 0.001f * kSampleRate : 0.0f; sh.delayR = itdMs > 0.0f ? itdMs * 0.001f * kSampleRate : 0.0f;
+        const double last = (double)data->size() - 1.0;
+        sh.lo = 0.0; sh.hi = last;
+        if (shape) {
+            sh.lo = std::isfinite(shape->lo) ? std::min(last, std::max(0.0, shape->lo)) : 0.0;
+            sh.hi = (std::isfinite(shape->hi) && shape->hi >= 0.0) ? std::min(last, shape->hi) : last;
+            if (sh.hi <= sh.lo + 1.0) { sh.lo = 0.0; sh.hi = last; }
+            sh.dir = shape->reverse ? -1 : 1;
+            sh.fadeIn = std::isfinite(shape->fadeIn) ? std::max(0.0, shape->fadeIn) : 0.0; sh.fadeOut = std::isfinite(shape->fadeOut) ? std::max(0.0, shape->fadeOut) : 0.0;
+            if (std::isfinite(shape->lpHz) && shape->lpHz > 200.0f && shape->lpHz < 0.45f * kSampleRate) sh.lpA = 1.0f - std::exp(-2.0f * 3.14159265f * shape->lpHz / kSampleRate);
+        }
+        sh.pos = sh.dir > 0 ? sh.lo : sh.hi;
         shots_.push_back(sh);
     }
     size_t activeShots() { std::lock_guard<std::mutex> lock(mu_); return shots_.size(); }
@@ -228,7 +240,11 @@ public:
     }
 
 private:
-    struct Shot { const std::vector<float>* data = nullptr; double pos = 0.0; float gl = 0.0f, gr = 0.0f, rate = 1.0f; int lane = -1; cabin::Spot spot; float delayL = 0.0f, delayR = 0.0f; };
+    struct Shot {
+        const std::vector<float>* data = nullptr; double pos = 0.0; float gl = 0.0f, gr = 0.0f, rate = 1.0f; int lane = -1; cabin::Spot spot; float delayL = 0.0f, delayR = 0.0f;
+        double lo = 0.0, hi = 0.0, fadeIn = 0.0, fadeOut = 0.0; int dir = 1;   // the slice that plays, which way, and its fades (source frames)
+        float lpA = 1.0f, lpL = 0.0f, lpR = 0.0f;                               // the low-pass for soft ground (lpA = 1: none)
+    };
     std::vector<std::unique_ptr<LoopVoice>> voices_;
     std::vector<Shot> shots_;
     std::vector<float> lane_[CabinFilter::kLanes];               // the hits of this buffer, one lane for each so each rings the cabin its own way
@@ -296,14 +312,29 @@ private:
             float* dst = lanes[sh.lane]; wrote[sh.lane] = true;
             size_t n = sh.data->size(); double pos = sh.pos;
             const std::vector<float>& d = *sh.data;
-            auto at = [&d, n](double p) { if (p < 0.0 || p >= (double)n - 1) return 0.0f; const size_t i0 = (size_t)p; return d[i0] + (d[i0 + 1] - d[i0]) * (float)(p - i0); };
-            const double dl = sh.delayL * sh.rate, dr = sh.delayR * sh.rate;                 // the far ear hears the same sound a fraction of a ms later
-            for (int i = 0; i < frames && pos < (double)n - 1; ++i) {
-                dst[2 * i] += at(pos - dl) * sh.gl; dst[2 * i + 1] += at(pos - dr) * sh.gr;
-                pos += sh.rate;
+            const double lo = sh.lo, hi = sh.hi, step = sh.dir * (double)sh.rate;
+            // the sample inside its slice, with the fades measured from where playback starts and where it ends
+            auto at = [&d, n, &sh, lo, hi](double p) {
+                if (p < lo || p > hi || p < 0.0 || p >= (double)n - 1) return 0.0f;
+                const size_t i0 = (size_t)p; float v = d[i0] + (d[i0 + 1] - d[i0]) * (float)(p - i0);
+                if (sh.fadeIn > 0.0 || sh.fadeOut > 0.0) {
+                    const double a = sh.dir > 0 ? p - lo : hi - p, b = sh.dir > 0 ? hi - p : p - lo;
+                    if (sh.fadeIn > 0.0 && a < sh.fadeIn) v *= (float)(a / sh.fadeIn);
+                    if (sh.fadeOut > 0.0 && b < sh.fadeOut) v *= (float)(b / sh.fadeOut);
+                }
+                return v;
+            };
+            const double dl = sh.delayL * sh.rate * sh.dir, dr = sh.delayR * sh.rate * sh.dir;   // the far ear hears the same sound a fraction of a ms later
+            bool done = false;
+            for (int i = 0; i < frames; ++i) {
+                if (pos < lo || pos > hi) { done = true; break; }
+                float sl = at(pos - dl), sr = at(pos - dr);
+                if (sh.lpA < 1.0f) { sh.lpL += (sl - sh.lpL) * sh.lpA; sh.lpR += (sr - sh.lpR) * sh.lpA; sl = sh.lpL; sr = sh.lpR; }
+                dst[2 * i] += sl * sh.gl; dst[2 * i + 1] += sr * sh.gr;
+                pos += step;
             }
             sh.pos = pos;
-            if (pos >= (double)n - 1) shots_.erase(shots_.begin() + k);
+            if (done || pos < lo || pos > hi) shots_.erase(shots_.begin() + k);
         }
         }
         cabin.processLanes(lanes, seed, wrote, frames, out, spots);
@@ -476,7 +507,32 @@ public:
             panGains(pk.pan, mag * pk.gain, gl, gr);
             spot = pk.spot; itd = pk.itdMs;
         }
-        mixer_.playOneShot(&(*v)[rng_() % v->size()], gl * g * (1.0f + jg), gr * g * (1.0f + jg), rate * (1.0f + jr), spot, itd);
+        mixer_.playOneShot(pickVariant(*v), gl * g * (1.0f + jg), gr * g * (1.0f + jg), rate * (1.0f + jr), spot, itd);
+    }
+    // A flying stone: from the sample set of its ground (or the plain stone sound), a random slice of one sample that is not the one just played,
+    // started where something happens in it, shaped by the size and the hardness of the ground, and landing on a part of the car that suits its size.
+    void triggerStone(int i, float gl, float gr, float rate, int wheel, const stones::StoneInfo& info) override {
+        if (i < 0 || i >= map_->count()) return;
+        const std::string& hit = map_->info(i).hit;
+        const SoundBank::Variants* v = hit.empty() ? nullptr : bank_.get(hit); if (!v) v = bank_.get("debris_stone");
+        // More of RBR's own sounds: the extra stone sounds (Impact\Ranged) for any stone, the medium impacts for the big ones (see stones::PickPool).
+        const SoundBank::Variants* ranged = bank_.get("debris_ranged"); if (ranged && ranged->empty()) ranged = nullptr;
+        const SoundBank::Variants* medium = bank_.get("debris_impact"); if (medium && medium->empty()) medium = nullptr;
+        if (!v || v->empty()) { v = ranged ? ranged : medium; }
+        if (!v || v->empty()) return;
+        auto u = [this]() { return (float)(rng_() / (double)rng_.max()) * 2.0f - 1.0f; };    // -1 .. 1
+        const int pool = stones::PickPool(ranged != nullptr, medium != nullptr, info.size, rng_() / (double)rng_.max(), 0.0);
+        if (pool == 1 && ranged) v = ranged; else if (pool == 2 && medium) v = medium;
+        const std::vector<float>* d = pickVariant(*v);
+        const stones::ShotShape shape = stones::PlanGrain(d->size(), kSampleRate, envelopeOf(d), kEnvWin, info.size, info.hardness, (uint32_t)rng_() | 1u);
+        const float mag = std::sqrt(gl * gl + gr * gr) * stoneLevel_ * (1.0f + 0.20f * u());       // the level the caller chose, without its pan
+        float l = gl, r = gr; cabin::Spot spot; float itd = 0.0f;
+        if (wheel >= 0 && wheel < 4) {
+            const cabin::StonePick pk = cabin::PickStoneSpot(wheel, u() * 0.5 + 0.5, u() * 0.5 + 0.5, u() * 0.5 + 0.5, info.size);
+            panGains(pk.pan, mag * pk.gain, l, r);
+            spot = pk.spot; itd = pk.itdMs;
+        } else { l = gl * stoneLevel_; r = gr * stoneLevel_; }
+        mixer_.playOneShot(d, l, r, rate * (1.0f + 0.04f * u()), spot, itd, &shape);
     }
     void silence() override {
         for (int w = 0; w < 4; ++w)
@@ -485,6 +541,22 @@ public:
         for (int w = 0; w < 4; ++w) if (wade_[w]) { wade_[w]->tgtL = 0.f; wade_[w]->tgtR = 0.f; }
     }
 private:
+    static constexpr int kEnvWin = kSampleRate / 100;       // the loudness of a sample is measured in 10 ms steps
+    // Any variant but the one played last (when there is a choice), so the same sample never plays twice in a row.
+    const std::vector<float>* pickVariant(const SoundBank::Variants& v) {
+        size_t& last = last_[&v];
+        const size_t k = stones::NextVariant(v.size(), last, (uint32_t)rng_(), (uint32_t)rng_());
+        last = k;
+        return &v[k];
+    }
+    // The loudness of a sample over time, worked out once.
+    const std::vector<float>& envelopeOf(const std::vector<float>* d) {
+        auto it = env_.find(d);
+        if (it == env_.end()) it = env_.emplace(d, stones::Envelope(*d, kEnvWin)).first;
+        return it->second;
+    }
+    std::map<const SoundBank::Variants*, size_t> last_;
+    std::map<const std::vector<float>*, std::vector<float>> env_;
     static void set(std::vector<LoopVoice*>& v, int i, float gl, float gr, float rate) {
         if (i < 0 || i >= (int)v.size()) return;
         v[i]->tgtL = gl; v[i]->tgtR = gr; v[i]->rate = rate;

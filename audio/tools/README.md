@@ -12,7 +12,8 @@ ForceFX plays its sounds from WAV files in `Plugins\ForceFXAudio\sounds`, found 
 | `Surfaces\Skid`: RBR's second skid file (`tarm`, `gravel`, `snow`) | `<surface>_slide` (sideways or locked tyre) |
 | `Surfaces\Normal` and `Skid` `generic` | `grass_loop`, `grass_squeal`, `grass_slide` |
 | `Impact\Grus` | `debris_stone_1`, `_2`, ... (flying stones) |
-| `Impact\Medium` | `debris_impact_1`, `_2`, ... (bumps) |
+| `Impact\Ranged` | `debris_ranged_1`, `_2`, ... (more flying stones) |
+| `Impact\Medium` | `debris_impact_1`, `_2`, ... (bumps, and the bigger stones) |
 | `Impact\Heavy` | `debris_landing_1`, `_2`, ... (landings, and the heavy crash thump) |
 | `Impact\Soft` | `crash_light_1`, `_2`, ... (light crashes) |
 | `Impact\SoftMet`, `Impact\Addon` | `crash_metal_*`, `crash_crumple_*` (crumpling bodywork) |
@@ -26,6 +27,7 @@ Where RBR has two versions of a surface sound (such as `gravel.wav` and `normgra
 `Audio\Cars\Effects.ini` points at, so you get what the game itself plays. Squeal and slide are separate sounds in ForceFX. RBR has two skid files for tarmac, gravel and snow, so each gets one
 (add `-SwapSkid` if you prefer them the other way round). Water has one, and grass uses `generic`, so those serve as both. The stone, impact and landing sounds are picked by folder name, so if one
 sounds wrong, replace the matching `debris_*` files with your own.
+Stones are not played as whole files: each one plays a short slice of a `debris_stone` file, pitched and shaped by its size and the ground it was thrown from, so even a few files give a lot of variety (more files still help).
 
 ## Run it
 

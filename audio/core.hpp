@@ -18,6 +18,7 @@
 #include "telemetry/tyre_motion.hpp"  // drivetrain, per-tyre ground speed, grip, wheelspin vs slide (shared with the road feel)
 #include <atomic>
 #include "crash.hpp"             // crashes (trees, rocks, walls) from the body acceleration
+#include "stones.hpp"            // what makes one flying stone differ from the next (size, bursts, grain slices)
 
 namespace ffx {
 
@@ -441,6 +442,8 @@ public:
     bool memValid[4] = {false, false, false, false};
     int memClass[4] = {0, 0, 0, 0};
     double memLoose[4] = {-1, -1, -1, -1};   // how much loose material the game says is under each tyre (-1 = not known)
+    double memGrain[4] = {0.5, 0.5, 0.5, 0.5};   // how coarse that material is (0 fine .. 1 coarse): the size of the stones it throws
+    double memHard[4] = {0.75, 0.75, 0.75, 0.75};   // how hard the ground is (0 snow .. 1 gravel on a hard base): how sharp a stone hit sounds
     bool memClassFirst[4] = {false, false, false, false};   // the reader's class (a Map= or materials.csv correction) overrides the material's own sound set
     double speedMs = 0, landingAirTime = 0;   // speedMs = true ground speed
     double fieldMs = 0, drivenMs = 0;         // the Speed field (speedometer) and the driven-wheel road speed derived from it
@@ -613,6 +616,9 @@ public:
     virtual void trigger(SoundEvent kind, int cls, float gl, float gr, float rate) = 0;
     // Same, with the tyre the sound comes from (0 FL, 1 FR, 2 RL, 3 RR), for sounds whose tone depends on where on the car they land. Optional.
     virtual void triggerAt(SoundEvent kind, int cls, float gl, float gr, float rate, int wheel) { (void)wheel; trigger(kind, cls, gl, gr, rate); }
+    // One flying stone: the size (pitch and level are already set from it in rate and the gains) and the hardness of the ground decide how the sink
+    // shapes the sample. A sink that does not care plays it as a plain stone hit.
+    virtual void triggerStone(int cls, float gl, float gr, float rate, int wheel, const stones::StoneInfo& info) { (void)info; triggerAt(SoundEvent::StoneHit, cls, gl, gr, rate, wheel); }
     virtual void silence() = 0;
     // The sink decides which sets exist (it owns the sound bank); the controller follows it.
     virtual const ISoundSets* soundSets() const { return nullptr; }
@@ -651,12 +657,12 @@ public:
 
     void update(const TelemetryFrame& f, SurfaceAnalyzer& a, const Settings& s, double dt, IAudioSink& sink, const SetView& sv) {
         for (double& c : cooldown_) if (c > 0) c -= dt;
-        if (stoneCooldown_ > 0) stoneCooldown_ -= dt;
+        if (burstCooldown_ > 0) burstCooldown_ -= dt;
         if (s.enableSuspension && !a.airborne) suspension(a, s, dt, sink, sv);     // before impacts: a bottom-out replaces the plain impact sound
         if (s.enableCrashes) crashes(f, a, s, dt, sink, sv);
         if (s.enableImpacts && !a.airborne) impacts(a, s, sink, sv);
         if (s.enableLandings && a.justLanded && a.landingAirTime > 0.15) landing(a, sink, sv);
-        if (s.enableStones && !a.airborne) stones(f, a, dt, sink, sv);
+        if (s.enableStones && !a.airborne) stones(f, a, dt, sink, sv); else pending_.clear();
         rumble(a, s, sink);
         tyres(a, s, sink, sv);
     }
@@ -664,7 +670,10 @@ public:
 private:
     Rng& rng_;
     double cooldown_[4] = {0, 0, 0, 0};
-    double stoneCooldown_ = 0;
+    double burstCooldown_ = 0;
+    struct PendingStone { double due; int wheel; double decay; };   // the rest of a burst, thrown a few tens of ms apart
+    std::vector<PendingStone> pending_;
+    double patch_ = 1.0, patchTarget_ = 1.0, patchTimer_ = 0.0;     // gravel is patchy: the rate drifts around its average over about a second
     crash::Detector crash_; double sinceLanding_ = 10.0;
     double travel_[4] = {0, 0, 0, 0}, squeakCool_[4] = {0, 0, 0, 0}, bottomCool_[4] = {0, 0, 0, 0}, prevRatio_[4] = {0, 0, 0, 0};
     double squeakGap_ = 0, bottomGap_ = 0;     // the whole car: creaks and thumps are separate events, never a stream
@@ -720,29 +729,54 @@ private:
     //    start throws stones too) and how hard it is pushed (slip and throttle). There is no speed cut-off: rate and strength grow
     //    with surface speed.
     // The rate is not a setting. On clean tarmac the ground half is zero, so nothing is thrown whatever the car does.
+    // How a stone is thrown: stones do not come evenly, a tyre flings a handful and then nothing for a while. A "burst" (a few stones 20 to 100 ms
+    // apart, each a little quieter than the last) starts at random, and the more the tyre is pushed the bigger the burst. The burst rate is the
+    // old stone rate divided by the average burst size, so the overall amount of stones stays where it was. Each stone has its own size, drawn
+    // from what the ground throws (fine gravel: grit, coarse: rocks), and the size sets its pitch, level and where on the car it lands.
     void stones(const TelemetryFrame& f, SurfaceAnalyzer& a, double dt, IAudioSink& sink, const SetView& sv) {
         constexpr double kStonesPerSecond = 10.0;      // what a gravel road gives at 90 km/h with the tyres working: fixed, not a setting
-        double weight[4], total = 0, spray[4];
+        double weight[4], total = 0, spray[4], pushSum = 0;
         for (int w = 0; w < 4; ++w) {
             const WheelAnalyzer& wa = a.wheels[w];
             spray[w] = std::max(a.speedMs, wa.contactSpeedMs()) * 3.6;                   // km/h
             double ground = a.memValid[w] && a.memLoose[w] >= 0.0 ? a.memLoose[w]
                                                                    : 0.8 * clampd(1.0 - wa.inferred[Tarmac], 0.0, 1.0);
             double slip = std::min(wa.slipNorm, 1.0);                                  // wheelspin or sliding: the tyre is throwing material
-            weight[w] = ground * (0.4 + 0.6 * std::max(slip, (double)f.throttle)) * clampd(spray[w] / 90.0, 0.0, 1.5);
-            total += weight[w];
+            const double push = std::max(slip, (double)f.throttle);
+            weight[w] = ground * (0.4 + 0.6 * push) * clampd(spray[w] / 90.0, 0.0, 1.5);
+            pushSum += weight[w] * push; total += weight[w];
+        }
+        for (PendingStone& p : pending_) p.due -= dt;                                  // the rest of earlier bursts
+        for (size_t k = 0; k < pending_.size();) {
+            if (pending_[k].due <= 0.0) { throwStone(pending_[k].wheel, spray[pending_[k].wheel], pending_[k].decay, a, sink, sv); pending_.erase(pending_.begin() + k); }
+            else ++k;
         }
         if (total < 0.005) return;
-        double r = kStonesPerSecond * (total / 4.0);
+        const double push = clampd(pushSum / total, 0.0, 1.0);
+        patchTimer_ -= dt;
+        if (patchTimer_ <= 0.0) { patchTarget_ = 0.3 + 1.4 * rng_.next(); patchTimer_ = 0.5 + 1.0 * rng_.next(); }
+        patch_ += (patchTarget_ - patch_) * (1.0 - std::exp(-dt / 0.35));
+        double r = kStonesPerSecond * (total / 4.0) * patch_ / stones::ExpectedBurstCount(push);
         if (rng_.next() > 1.0 - std::exp(-r * dt)) return;
-        if (stoneCooldown_ > 0) return;
-        stoneCooldown_ = 0.03;
+        if (burstCooldown_ > 0) return;
+        burstCooldown_ = 0.03;
         double pick = rng_.next() * total; int wheel = 0;
         for (int w = 0; w < 4; ++w) { pick -= weight[w]; if (pick <= 0) { wheel = w; break; } }
-        float gain = (float)(0.4 + 0.6 * rng_.next()) * (float)clampd(spray[wheel] / 100.0, 0.15, 1.0), l, rr;
+        const stones::Burst b = stones::PlanBurst(push, rng_.next(), rng_.next(), rng_.next());
+        throwStone(wheel, spray[wheel], 1.0, a, sink, sv);
+        double due = 0, decay = 1.0;
+        for (int i = 1; i < b.count && pending_.size() < 24; ++i) { due += b.gapS[i - 1]; decay *= 0.82; pending_.push_back({due, wheel, decay}); }
+    }
+
+    // One stone from tyre `wheel`: its size from what that ground throws, then pitch, level and place follow from the size.
+    void throwStone(int wheel, double sprayKmh, double decay, SurfaceAnalyzer& a, IAudioSink& sink, const SetView& sv) {
+        const double grain = a.memValid[wheel] ? a.memGrain[wheel] : 0.5, hard = a.memValid[wheel] ? a.memHard[wheel] : 0.75;
+        const double size = stones::DrawSize(grain, rng_.next());
+        const float gain = (float)(stones::SizeGain(size) * clampd(sprayKmh / 100.0, 0.15, 1.0) * (0.85 + 0.15 * rng_.next()) * decay);
+        float l, rr;
         panGains(kWheelPan[wheel], gain * kWheelScale[wheel], l, rr);
-        const int set = sv.dominant(wheel);
-        sink.triggerAt(SoundEvent::StoneHit, set, l, rr, rate(0.12), wheel);
+        stones::StoneInfo info; info.size = (float)size; info.hardness = (float)hard;
+        sink.triggerStone(sv.dominant(wheel), l, rr, (float)stones::SizeRate(size), wheel, info);
     }
 
     // Suspension sounds from the damper and strut telemetry of each tyre. Both are rare, deliberate events, not texture:
@@ -912,6 +946,8 @@ public:
             analyzer.memValid[w] = useMem && health_.usable() && cls >= 0;   // objects / unknown ids: no info for this tyre
             analyzer.memClass[w] = cls >= 0 ? cls : 0;
             analyzer.memLoose[w] = loose;
+            if (readOk && cls >= 0) { const stones::Ground g = stones::GroundOf(table_.name(ids[w]), cls, table_.wet(ids[w])); analyzer.memGrain[w] = g.grain; analyzer.memHard[w] = g.hardness; }
+            else { analyzer.memGrain[w] = 0.5; analyzer.memHard[w] = 0.75; }
             analyzer.memClassFirst[w] = first;
         }
         cabinStep(dt);
