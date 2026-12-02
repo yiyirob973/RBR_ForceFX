@@ -6,6 +6,7 @@ constexpr int kMinSuspPacket = 560, kMinPacket = 136;
 
 struct Inputs {                                                       // written by processPacket(), read by the render thread
     std::atomic<float> surge{0}, sway{0}, heave{0}, heaveHp{0}, yawN{0}, steerN{0}, speed{0}, brake{0}, carRoll{0};
+    std::atomic<float> spin[4], slide[4], lock[4];       // per tyre (FL, FR, RL, RR), 0..1: wheelspin, sliding, lock-up. From the plugin's tyre model, see Camera::tyres()
 } g_in;
 std::atomic<float>    g_pkSurge{0}, g_pkSway{0}, g_pkHeave{0}, g_pkYaw{0}, g_pkSteer{0}, g_pkCarRoll{0};
 std::atomic<float>    g_wsSplash{0};                                       // landing / impact strength handed to Windscreen (mud splatter)

@@ -2249,6 +2249,8 @@ private:
 
             int mag[S_COUNT]; float hz[S_COUNT];
             synth.Run(eff, sig, t, dt, live_gain, mag, hz);
+            if (!m_test) m_camera.tyres(synth.spinSm, synth.slideSm, synth.lockSm);      // the windscreen throws debris from the tyres that spin, slide or lock
+            else { const float none[4] = {0, 0, 0, 0}; m_camera.tyres(none, none, none); }
             if (!m_test) m_audio.wading(synth.waterImm, sig.speed * 3.6f);      // the rolling water sound of the tyres in the water
             else { const float none[4] = {0, 0, 0, 0}; m_audio.wading(none, 0.0f); }
             if (synth.waterEvents != lastWaterEvents) {          // a tyre hit (or left) standing water: tell the sound and the windscreen

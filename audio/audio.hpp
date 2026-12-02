@@ -110,6 +110,12 @@ inline double targetRmsFor(const std::string& key) {
     return (ends("_squeal") || ends("_slide")) ? 0.24 : 0.30;
 }
 
+// The splash is a long, noisy burst: set by its peak it would carry many times the energy of a short stone or impact click, so splash sounds
+// (made here or loaded from the sounds folder) are brought to a common RMS instead, with a peak limit.
+inline bool isSplashKey(const std::string& key) { return key == "water_splash" || key == "debris_splash"; }
+constexpr double kSplashRms = 0.085;
+constexpr double kSplashPeak = 0.7;
+
 // Character of a sound by its name: wet, muddy, watery, snowy or icy sounds are deep and dull; dry stones, gravel,
 // rubble and dirt are bright and crisp; tarmac is neutral. Returns -1 .. +1.
 inline float toneOfName(std::string n) {
@@ -141,7 +147,7 @@ public:
             if (!loadWav(it->path().string(), rate, data, err)) { errors.push_back(it->path().filename().string() + ": " + err); continue; }
             std::string key = keyFor(it->path().stem().string());
             if (isLoopKey(key)) makeSeamless(data);
-            if (normalize) { if (isLoopKey(key)) normalizeLoudness(data, targetRmsFor(key)); else normalizeLoudness(data, 1e9, 0.6); }   // loops to a common RMS, one-shots to a common peak
+            if (normalize) { if (isLoopKey(key)) normalizeLoudness(data, targetRmsFor(key)); else if (isSplashKey(key)) normalizeLoudness(data, kSplashRms, kSplashPeak); else normalizeLoudness(data, 1e9, 0.6); }   // loops to a common RMS, one-shots to a common peak
             map_[key].push_back(std::move(data));
             ++fileCount;
         }
@@ -188,7 +194,8 @@ public:
     // spot: where on the car the hit lands (cabin::Spot), which tunes how it rings; itdMs: the far ear hears it this much later (positive: the
     // right ear), the cue that puts the hit to one side, besides the level difference.
     // shape (optional): play a slice of the sample, shaped (see stones::ShotShape); null = the whole sample as it is.
-    void playOneShot(const std::vector<float>* data, float gl, float gr, float rate, const cabin::Spot& spot = cabin::Spot(), float itdMs = 0.0f, const stones::ShotShape* shape = nullptr) {
+    // airborne: the sound reaches the cabin through the air like the tyre noise (muffled by the cabin, see read()), not as a hit on the structure.
+    void playOneShot(const std::vector<float>* data, float gl, float gr, float rate, const cabin::Spot& spot = cabin::Spot(), float itdMs = 0.0f, const stones::ShotShape* shape = nullptr, bool airborne = false) {
         if (!data || data->size() < 2) return;
         if (!std::isfinite(gl) || !std::isfinite(gr) || !std::isfinite(rate)) return;   // a NaN here would poison the cabin filters for good
         rate = std::min(8.0f, std::max(0.05f, rate));
@@ -196,7 +203,7 @@ public:
         itdMs = std::min(1.0f, std::max(-1.0f, itdMs));
         std::lock_guard<std::mutex> lock(mu_);
         if (shots_.size() >= 32) shots_.erase(shots_.begin());
-        Shot sh{}; sh.data = data; sh.pos = 0.0; sh.gl = gl; sh.gr = gr; sh.rate = rate; sh.spot = spot; sh.delayL = itdMs < 0.0f ? -itdMs * 0.001f * kSampleRate : 0.0f; sh.delayR = itdMs > 0.0f ? itdMs * 0.001f * kSampleRate : 0.0f;
+        Shot sh{}; sh.airborne = airborne; sh.data = data; sh.pos = 0.0; sh.gl = gl; sh.gr = gr; sh.rate = rate; sh.spot = spot; sh.delayL = itdMs < 0.0f ? -itdMs * 0.001f * kSampleRate : 0.0f; sh.delayR = itdMs > 0.0f ? itdMs * 0.001f * kSampleRate : 0.0f;
         const double last = (double)data->size() - 1.0;
         sh.lo = 0.0; sh.hi = last;
         if (shape) {
@@ -225,8 +232,9 @@ public:
         std::fill(out, out + 2 * (size_t)frames, 0.0f);
         for (auto& v : voices_) mixLoop(*v, out, frames);
         for (int i = 0; i < 2 * frames; ++i) if (!std::isfinite(out[i])) out[i] = 0.0f;   // the cabin filters keep whatever they are fed
+        mixShots(out, frames, true);                      // water splashes also come through the air, so they go in with the tyre noise
         cabin.process(out, frames);                       // the tyre noise reaches the cabin through the air: muffled
-        mixShots(out, frames);                            // stones, impacts, crashes hit the structure: each hit rings the cabin in its own way
+        mixShots(out, frames, false);                            // stones, impacts, crashes hit the structure: each hit rings the cabin in its own way
         float m = master.load(), t = total.load();
         float pk = 0.0f;
         if (!std::isfinite(m)) m = 0.8f;
@@ -244,6 +252,7 @@ private:
         const std::vector<float>* data = nullptr; double pos = 0.0; float gl = 0.0f, gr = 0.0f, rate = 1.0f; int lane = -1; cabin::Spot spot; float delayL = 0.0f, delayR = 0.0f;
         double lo = 0.0, hi = 0.0, fadeIn = 0.0, fadeOut = 0.0; int dir = 1;   // the slice that plays, which way, and its fades (source frames)
         float lpA = 1.0f, lpL = 0.0f, lpR = 0.0f;                               // the low-pass for soft ground (lpA = 1: none)
+        bool airborne = false;                                                  // mixed in with the tyre noise, before the cabin's airborne path
     };
     std::vector<std::unique_ptr<LoopVoice>> voices_;
     std::vector<Shot> shots_;
@@ -297,10 +306,10 @@ private:
         v.pos = pos; v.curL = cl; v.curR = cr; v.rateCur = rc; v.toneCur = tc; v.lpState = lps;
     }
 
-    void mixShots(float* out, int frames) {
+    void mixShots(float* out, int frames, bool air) {
         constexpr int L = CabinFilter::kLanes;
         float* lanes[L]; uint32_t seed[L] = {}; bool wrote[L] = {}; cabin::Spot spots[L];
-        for (int l = 0; l < L; ++l) {
+        if (!air) for (int l = 0; l < L; ++l) {
             if (lane_[l].size() < 2 * (size_t)frames) lane_[l].assign(2 * (size_t)frames, 0.0f);
             std::fill(lane_[l].begin(), lane_[l].begin() + 2 * (size_t)frames, 0.0f); lanes[l] = lane_[l].data();
         }
@@ -308,8 +317,12 @@ private:
         std::lock_guard<std::mutex> lock(mu_);
         for (size_t k = shots_.size(); k-- > 0;) {
             Shot& sh = shots_[k];
-            if (sh.lane < 0) { sh.lane = cabin.pickLane(); seed[sh.lane] = cabin.nextSeed(); spots[sh.lane] = sh.spot; }     // a new hit: its own lane, tuned at random and by where it landed
-            float* dst = lanes[sh.lane]; wrote[sh.lane] = true;
+            if (sh.airborne != air) continue;
+            float* dst = out;                                                                                           // airborne: straight into the buffer
+            if (!air) {
+                if (sh.lane < 0) { sh.lane = cabin.pickLane(); seed[sh.lane] = cabin.nextSeed(); spots[sh.lane] = sh.spot; }     // a new hit: its own lane, tuned at random and by where it landed
+                dst = lanes[sh.lane]; wrote[sh.lane] = true;
+            }
             size_t n = sh.data->size(); double pos = sh.pos;
             const std::vector<float>& d = *sh.data;
             const double lo = sh.lo, hi = sh.hi, step = sh.dir * (double)sh.rate;
@@ -337,7 +350,7 @@ private:
             if (done || pos < lo || pos > hi) shots_.erase(shots_.begin() + k);
         }
         }
-        cabin.processLanes(lanes, seed, wrote, frames, out, spots);
+        if (!air) cabin.processLanes(lanes, seed, wrote, frames, out, spots);
     }
 };
 
@@ -491,6 +504,7 @@ public:
             case SoundEvent::StoneHit: g = stoneLevel_; break;
             case SoundEvent::SuspSqueak: g = squeakLevel_; break;
             case SoundEvent::SuspBottom: g = bottomLevel_; break;
+            case SoundEvent::Splash: g = splashLevel_; break;
             case SoundEvent::CrashLight: case SoundEvent::CrashMedium: case SoundEvent::CrashHeavy: case SoundEvent::CrashMetal:
             case SoundEvent::CrashCrumple: case SoundEvent::CrashBranch: case SoundEvent::CrashGlass: g = crashLevel_; break;
             default: g = eventLevel_; break;
@@ -507,7 +521,7 @@ public:
             panGains(pk.pan, mag * pk.gain, gl, gr);
             spot = pk.spot; itd = pk.itdMs;
         }
-        mixer_.playOneShot(pickVariant(*v), gl * g * (1.0f + jg), gr * g * (1.0f + jg), rate * (1.0f + jr), spot, itd);
+        mixer_.playOneShot(pickVariant(*v), gl * g * (1.0f + jg), gr * g * (1.0f + jg), rate * (1.0f + jr), spot, itd, nullptr, kind == SoundEvent::Splash);
     }
     // A flying stone: from the sample set of its ground (or the plain stone sound), a random slice of one sample that is not the one just played,
     // started where something happens in it, shaped by the size and the hardness of the ground, and landing on a part of the car that suits its size.
@@ -562,7 +576,7 @@ private:
         v[i]->tgtL = gl; v[i]->tgtR = gr; v[i]->rate = rate;
     }
     Mixer& mixer_; const SoundBank& bank_;
-    float eventLevel_ = 1.5f, stoneLevel_ = 0.55f, squeakLevel_ = 0.2f, bottomLevel_ = 0.27f, rumbleLevel_ = 1.0f, crashLevel_ = 1.5f;
+    float eventLevel_ = 1.5f, splashLevel_ = 0.8f, stoneLevel_ = 0.55f, squeakLevel_ = 0.2f, bottomLevel_ = 0.27f, rumbleLevel_ = 1.0f, crashLevel_ = 1.5f;
     std::unique_ptr<MaterialTable> ownTable_; std::unique_ptr<SoundSetMap> own_;
     const SoundSetMap* map_ = nullptr;
     std::vector<LoopVoice*> wheel_[4], slide_[4], squeal_[4];

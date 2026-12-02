@@ -71,7 +71,7 @@ inline std::vector<float> makeSplash(int variant) {
     }
     for (int k = 0; k < 5; ++k)                                                   // drops falling back
         droplet(d, (size_t)((0.22 + 0.65 * r.unit()) * kSampleRate), 900.0 + 500.0 * r.unit(), 1700.0 + 900.0 * r.unit(), 0.03 + 0.02 * r.unit(), 0.10f + 0.10f * r.unit());
-    peak(d, 0.8f);
+    normalizeLoudness(d, kSplashRms, kSplashPeak);
     return d;
 }
 
@@ -136,7 +136,7 @@ inline std::vector<float> makeSplashFromLoop(const std::vector<float>& loop, int
         const double x = std::isfinite((double)loop[(off + i) % loop.size()]) ? loop[(off + i) % loop.size()] : 0.0;
         d[i] = (float)(3.0 * g * x * env + 0.55 * thump);
     }
-    peak(d, 0.8f);
+    normalizeLoudness(d, kSplashRms, kSplashPeak);
     return d;
 }
 

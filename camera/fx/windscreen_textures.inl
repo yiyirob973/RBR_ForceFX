@@ -128,6 +128,9 @@ WsGameWeather g_wsGW;                                              // refreshed 
 
 // ---- what the tyres are on (from the surface scan), and what that means for the glass ----
 ffx::MaterialTable g_wsMat;                                        // material id -> class / wetness / looseness
+wsl::Ground g_wsGroundW[4];                                        // the ground under each tyre alone (FL, FR, RL, RR), smoothed the same way: what each tyre can throw
+float       g_wsThrowAcc[2][4] = {};                               // clods and fine debris that spinning tyres owe the glass, per tyre
+void wsResetThrow() { for (auto& r : g_wsThrowAcc) for (float& v : r) v = 0.f; for (wsl::Ground& g : g_wsGroundW) g = wsl::Ground(); }
 wsl::Ground g_wsGround;                                            // smoothed over about half a second so one tyre touching a verge does not flip the glass
 wsl::Rgb    g_wsDirtCol{0.52f, 0.40f, 0.28f};                      // colour of the haze on the glass: drifts towards whatever is landing on it
 int         g_wsGroundIds[4] = {-1, -1, -1, -1}; DWORD g_wsGroundTick = 0, g_wsGroundGood = 0; bool g_wsGroundSeen = false;

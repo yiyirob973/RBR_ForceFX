@@ -20,7 +20,9 @@ TEST(splash_is_finite_bounded_and_about_a_second) {
         const std::vector<float> d = wsnd::makeSplash(v);
         CHECK(d.size() == (size_t)kSampleRate);
         CHECK(allFinite(d));
-        CHECK(std::fabs(peakOf(d) - 0.8f) < 1e-3f);
+        CHECK(peakOf(d) <= (float)kSplashPeak + 1e-3f);                  // a splash is set by its energy, not its peak: a long noisy burst
+        CHECK(rmsOf(d, 0, d.size()) <= kSplashRms + 1e-3);
+        CHECK(rmsOf(d, 0, d.size()) > 0.5 * kSplashRms);                // ... but it is not silent either
     }
 }
 
@@ -99,7 +101,8 @@ TEST(splash_is_made_from_rbrs_own_water_sound_when_the_bank_has_it) {
     CHECK(bank.get("water_splash") && bank.get("water_splash")->size() == 3);
     CHECK(bank.get("water_loop")->size() == 1);                        // untouched
     for (const std::vector<float>& d : *bank.get("water_splash")) {
-        CHECK(allFinite(d) && std::fabs(peakOf(d) - 0.8f) < 1e-3f);
+        CHECK(allFinite(d) && peakOf(d) <= (float)kSplashPeak + 1e-3f);
+        CHECK(rmsOf(d, 0, d.size()) <= kSplashRms + 1e-3 && rmsOf(d, 0, d.size()) > 0.5 * kSplashRms);
         const size_t ms = kSampleRate / 1000;
         CHECK(rmsOf(d, 10 * ms, 110 * ms) > 3.0 * rmsOf(d, 700 * ms, 950 * ms));   // hits hard, fades
         CHECK(std::fabs(d[0]) < 0.05f);
@@ -165,14 +168,16 @@ static SoundBank bankWithRbrWater() {
 }
 static float playPeak(Mixer& m, int blocks) { float buf[1024], pk = 0; for (int b = 0; b < blocks; ++b) { m.read(buf, 512); for (float f : buf) pk = std::max(pk, std::fabs(f)); } return pk; }
 
-TEST(a_splash_is_clearly_audible_in_the_cockpit_view_even_for_a_wet_ford) {
+TEST(a_splash_is_audible_but_not_loud_in_the_cockpit_view_even_for_a_wet_ford) {
     const SoundBank bank = bankWithRbrWater(); Mixer m; Settings s;
     m.master = s.masterVolume; m.total = s.totalGain;
     m.cabin.configure(true); m.cabin.setInside(1.0f);
     MixerSink sink(m, bank, s);
-    const float k = 0.55f, g = 1.3f * (0.30f + 0.70f * k);                       // what DynamicAudio::splash sends (kSplashGain = 1.3)
+    const float k = 0.55f, g = 1.0f * (0.30f + 0.70f * k);                       // what DynamicAudio::splash sends (kSplashGain = 1.0)
     sink.trigger(SoundEvent::Splash, 0, g * 0.8f, g * 0.8f, 1.15f - 0.30f * k);
-    CHECK(playPeak(m, 80) > 0.3f);
+    const float pk = playPeak(m, 80);
+    CHECK(pk > 0.08f);                                                            // heard over the engine and the road
+    CHECK(pk < 0.5f);                                                             // but no louder than a hard stone: it used to be about 11 dB hotter and clipped
 }
 
 TEST(tyres_in_the_water_play_the_water_loop_and_silence_stops_it) {
@@ -191,6 +196,13 @@ TEST(wading_needs_a_water_loop_in_the_bank_and_bad_wheels_are_ignored) {
     SoundBank bank; Mixer m; Settings s; MixerSink sink(m, bank, s);              // no water_loop at all
     sink.setWading(0, 0.5f, 0.5f, 1.0f); sink.setWading(-1, 1.f, 1.f, 1.f); sink.setWading(9, 1.f, 1.f, 1.f);
     CHECK(playPeak(m, 20) < 0.001f);
+}
+
+TEST(a_splash_file_in_the_sounds_folder_is_brought_to_the_same_loudness_as_the_made_ones) {
+    std::vector<float> d(kSampleRate, 0.0f); for (size_t i = 0; i < d.size(); ++i) d[i] = ((i * 7919u) % 200 / 100.0f - 1.0f) * std::exp(-(float)i / 8000.0f);   // a long noisy burst
+    CHECK(isSplashKey("water_splash") && isSplashKey("debris_splash") && !isSplashKey("debris_stone") && !isSplashKey("water_loop"));
+    normalizeLoudness(d, kSplashRms, kSplashPeak);
+    CHECK(rmsOf(d, 0, d.size()) <= kSplashRms + 1e-3 && peakOf(d) <= (float)kSplashPeak + 1e-3f);
 }
 
 int main() { return mini::RunAll(); }

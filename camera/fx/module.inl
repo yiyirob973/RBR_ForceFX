@@ -41,7 +41,7 @@ public:
                 m_wind = t3; Logf("hook windscreen effects installed @ %p", t3);
             } else Note("hook windscreen effects FAILED @ %p", t3);
         }
-        if (wantD3D && g_cfg.wsGameWipers) {                            // the game's wiper object: real blade angles for the windscreen (read only, the original always runs)
+        if (wantD3D) {                            // the game's wiper object: real blade angles for the windscreen (read only, the original always runs)
             void* t4 = (void*)absAddr(0x5F8720);
             if (MH_CreateHook(t4, (void*)&hkWiperUpdate, (void**)&g_origWiperUpdate) == MH_OK && MH_EnableHook(t4) == MH_OK) {
                 m_wiper = t4; Logf("hook wiper update installed @ %p", t4);
@@ -60,6 +60,15 @@ public:
     // Ignored while the windscreen effects are off, so a stale splash can not appear when they are switched on later.
     void splash(float strength) {
         if (g_ready && g_wsOn.load() && strength > 0.0f) storeMax(g_wsWaterHit, strength < 1.0f ? strength : 1.0f);
+    }
+
+    // How much each tyre (FL, FR, RL, RR) is spinning, sliding and locking up, 0..1, from the plugin's tyre model. Spinning tyres on loose ground throw
+    // debris at the glass, so a launch on gravel fills it. Call every frame; ignored while the windscreen effects are off. Safe from any thread.
+    void tyres(const float spin[4], const float slide[4], const float lock[4]) {
+        const bool on = g_ready && g_wsOn.load();
+        for (int i = 0; i < 4; ++i) {
+            g_in.spin[i] = on ? clean(spin[i]) : 0.f; g_in.slide[i] = on ? clean(slide[i]) : 0.f; g_in.lock[i] = on ? clean(lock[i]) : 0.f;
+        }
     }
 
     // One NGP telemetry packet. Safe to call from any thread, one packet at a time.

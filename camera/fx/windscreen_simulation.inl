@@ -53,11 +53,11 @@ void wsMudLand(const WsFly& f) {                                       // a clod
     }
     wsGridAdd(g_wsDirt, f.x1, f.y1, 2.5f + f.r * 110.f, 0.35f + f.r * 12.f);        // the glass behind and around it gets hazy
 }
-void wsMudThrow(float power, int tint, bool spray) {                   // a burst of clods (or fine dirty spray) heads for the glass: off your own wheels, or thrown by a car ahead
+void wsMudThrow(float power, int tint, bool spray, int wheel = -1) {   // wheel (0 FL, 1 FR, 2 RL, 3 RR): thrown by that tyre, so it leaves from its side                   // a burst of clods (or fine dirty spray) heads for the glass: off your own wheels, or thrown by a car ahead
     const float sz = g_cfg.wsMudSize;
-    const bool own = wsRnd() < 0.6f;
+    const bool own = wheel >= 0 || wsRnd() < 0.6f;
     float cx, cy, ox, oy;
-    if (own) { const float side = wsRnd() < 0.5f ? 0.27f : 0.73f; cx = std::max(0.05f, std::min(0.95f, side + wsRange(-0.22f, 0.22f))); cy = wsRange(0.42f, 0.84f); ox = side + wsRange(-0.05f, 0.05f); oy = 1.03f; }
+    if (own) { const float side = wheel >= 0 ? ((wheel & 1) ? 0.73f : 0.27f) : (wsRnd() < 0.5f ? 0.27f : 0.73f); cx = std::max(0.05f, std::min(0.95f, side + wsRange(-0.22f, 0.22f))); cy = wsRange(0.42f, 0.84f); ox = side + wsRange(-0.05f, 0.05f); oy = 1.03f; }
     else     { cx = wsRange(0.12f, 0.88f); cy = wsRange(0.22f, 0.75f); ox = 0.5f + wsRange(-0.08f, 0.08f); oy = 0.42f + wsRange(-0.04f, 0.04f); }
     const int n = spray ? 7 + (int)(wsRnd() * 8.f * power) : 3 + (int)(wsRnd() * 5.f * power);
     const float baseDur = own ? 0.30f : 0.45f, spread = own ? 0.11f : 0.15f;
@@ -107,13 +107,13 @@ void wsSync() {                                                        // match 
     const bool wantD = (g_cfg.wsMode & 1) != 0, wantM = (g_cfg.wsMode & 2) != 0;
     if (g_wsReset) {                                                   // new stage: clean glass, rain and mud arrive from here on
         g_wsDrops.clear(); g_wsMud.clear(); g_wsTrails.clear(); g_wsFly.clear(); std::fill(g_wsFilm, g_wsFilm + kGX * kGY, 0.f); std::fill(g_wsDirt, g_wsDirt + kGX * kGY, 0.f);
-        g_wsBow[0] = g_wsBow[1] = 0.f; g_wsRainAcc = g_wsSnowAcc = g_wsMudAcc = g_wsMicroAcc = 0.f; g_wsSprayAcc = 0.f; g_wsReset = false; g_wsWipeT0 = GetTickCount(); wsHuntReset(); g_wsDirtCol = wsMudRgb(); g_wsGround = wsl::Ground(); g_wsGroundTick = 0; g_wsGroundSeen = false;
+        g_wsBow[0] = g_wsBow[1] = 0.f; g_wsRainAcc = g_wsSnowAcc = g_wsMudAcc = g_wsMicroAcc = 0.f; g_wsSprayAcc = 0.f; wsResetThrow(); g_wsReset = false; g_wsWipeT0 = GetTickCount(); wsHuntReset(); g_wsDirtCol = wsMudRgb(); g_wsGround = wsl::Ground(); g_wsGroundTick = 0; g_wsGroundSeen = false;
         g_wsRng = (g_wsRng ^ (uint32_t)GetTickCount()) | 1u;
     }
     if (g_wsResetWater) {                                              // next stage of the same rally: the water has dried, the mud is still there
         g_wsResetWater = false;
         g_wsDrops.clear(); g_wsTrails.clear(); g_wsFly.clear(); std::fill(g_wsFilm, g_wsFilm + kGX * kGY, 0.f);
-        g_wsBow[0] = g_wsBow[1] = 0.f; g_wsRainAcc = g_wsSnowAcc = g_wsMudAcc = g_wsMicroAcc = 0.f; g_wsSprayAcc = 0.f; g_wsWipeT0 = GetTickCount(); wsHuntReset();
+        g_wsBow[0] = g_wsBow[1] = 0.f; g_wsRainAcc = g_wsSnowAcc = g_wsMudAcc = g_wsMicroAcc = 0.f; g_wsSprayAcc = 0.f; wsResetThrow(); g_wsWipeT0 = GetTickCount(); wsHuntReset();
         g_wsGround = wsl::Ground(); g_wsGroundTick = 0; g_wsGroundSeen = false;
         g_wsRng = (g_wsRng ^ (uint32_t)GetTickCount()) | 1u;
     }
@@ -277,7 +277,7 @@ void wsWipe(float W, float H) {
 
 // The surface scan says what is under each tyre. Read it ten times a second and smooth it, so one tyre on a verge does not flip the glass.
 void wsGroundUpdate(float dt) {
-    if (!g_cfg.wsGround || !g_hostIds) { g_wsGround = wsl::Ground(); return; }
+    if (!g_cfg.wsGround || !g_hostIds) { g_wsGround = wsl::Ground(); for (wsl::Ground& g : g_wsGroundW) g = wsl::Ground(); return; }
     const DWORD now = GetTickCount();
     if (now - g_wsGroundTick >= 100) {
         g_wsGroundTick = now;
@@ -294,9 +294,13 @@ void wsGroundUpdate(float dt) {
             }
         } else if (now - g_wsGroundGood > 1500) g_wsGroundSeen = false;        // the scan has not had all four tyres for a while
     }
-    if (!g_wsGroundSeen) { g_wsGround = wsl::Ground(); return; }          // no scan yet: the heave-based estimate and the stage's wetness are used instead
+    if (!g_wsGroundSeen) { g_wsGround = wsl::Ground(); for (wsl::Ground& g : g_wsGroundW) g = wsl::Ground(); return; }          // no scan yet: the heave-based estimate and the stage's wetness are used instead
     const wsl::Ground t = wsl::groundFromIds(g_wsGroundIds, g_wsMat, wsl::GroundCfg{g_cfg.wsMudDry, g_cfg.wsMudDamp, g_cfg.wsMudWet, g_cfg.wsMudSnow});
     wsl::smoothGround(g_wsGround, t, 1.f - std::exp(-dt / 0.5f));
+    for (int w = 0; w < 4; ++w) {                                      // and each tyre alone, for what a spinning tyre throws
+        const int one[4] = {g_wsGroundIds[w], g_wsGroundIds[w], g_wsGroundIds[w], g_wsGroundIds[w]};
+        wsl::smoothGround(g_wsGroundW[w], wsl::groundFromIds(one, g_wsMat, wsl::GroundCfg{g_cfg.wsMudDry, g_cfg.wsMudDamp, g_cfg.wsMudWet, g_cfg.wsMudSnow}), 1.f - std::exp(-dt / 0.25f));
+    }
 }
 
 void wsStep(float dt, float W, float H) {
@@ -388,6 +392,27 @@ void wsStep(float dt, float W, float H) {
         const float sprayRate = g_cfg.wsSpray * sprayPot * g_wsMudMul * 0.9f * std::pow(spdN, 1.5f) * (gnd ? 0.5f + 0.5f * std::min(1.f, lg + 0.3f) : 0.4f + 0.6f * std::min(1.f, loose + 0.3f));
         g_wsSprayAcc += sprayRate * dt;
         for (int guard = 0; g_wsSprayAcc >= 1.f && guard < 4; ++guard) { g_wsSprayAcc -= 1.f; wsMudThrow(1.f, fineTint(), true); }
+
+        // ---- wheelspin, slides and lock-ups: a tyre that digs on loose ground flicks it up, standing still or not (the rolling throw above needs speed).
+        //      Each tyre throws what is under it, from its own side, as hard as the plugin's tyre model says it is spinning, sliding or locked.
+        if (!g_airborne.load()) {
+            float sp[4], sl[4], lk[4];
+            for (int i = 0; i < 4; ++i) { sp[i] = g_in.spin[i].load(); sl[i] = g_in.slide[i].load(); lk[i] = g_in.lock[i].load(); }
+            wsl::Ground fb[4];
+            const wsl::Ground* G = g_wsGroundW;
+            if (!gnd) {                                                // no surface scan: the road roughness and the stage's wetness stand in for all four
+                wsl::Ground f; f.ok = true; f.loose = loose; f.mudMul = wetMul; f.spray = sprayPot; f.dust = (useGame && g_wsGW.wet == 0) ? 0.5f * loose : 0.f;
+                for (wsl::Ground& g : fb) g = f; G = fb;
+            }
+            const wsl::TyreThrow th = wsl::tyreThrow(G, sp, sl, lk);
+            for (int w = 0; w < 4; ++w) {
+                g_wsThrowAcc[0][w] += th.clod[w] * g_wsMudMul * dt; g_wsThrowAcc[1][w] += th.fine[w] * g_wsMudMul * dt;
+                auto tint = [&](bool fine) { return gnd ? wsl::pickTint(fine ? g_wsGroundW[w].fine : g_wsGroundW[w].clod, wsRnd(), fine ? (int)wsl::kSpray : (int)wsl::kMud) : (snowy ? 1 : 0); };
+                for (int guard = 0; g_wsThrowAcc[0][w] >= 1.f && guard < 6; ++guard) { g_wsThrowAcc[0][w] -= 1.f; wsMudThrow(1.f, tint(false), false, w); }
+                for (int guard = 0; g_wsThrowAcc[1][w] >= 1.f && guard < 10; ++guard) { g_wsThrowAcc[1][w] -= 1.f; wsMudThrow(1.f, tint(true), true, w); }
+                g_wsThrowAcc[0][w] = std::min(g_wsThrowAcc[0][w], 3.f); g_wsThrowAcc[1][w] = std::min(g_wsThrowAcc[1][w], 3.f);   // a hitch (a long frame) never turns into a flood
+            }
+        } else for (auto& r : g_wsThrowAcc) for (float& v : r) v = 0.f;   // nothing is thrown at the glass while the wheels are in the air
     }
 
     // ---- drops: stick, slide, shed water, swallow neighbours; flakes melt ----
