@@ -92,9 +92,9 @@ struct Drop {
 };
 
 struct Cfg {
-    float rate = 40.f;             // impacts per second at rain level 1 and full speed
+    float rate = 110.f;            // impacts per second at rain level 1 and full speed
     float speedRefKmh = 120.f;     // airflow is "full" at this speed
-    float rMin = 0.0025f, rMax = 0.011f;   // radius of a fresh drop at rain level 1 (smaller in light rain)
+    float rMin = 0.0030f, rMax = 0.0130f;   // radius of a fresh drop at rain level 1 (smaller in light rain)
     float rStick = 0.0085f;        // a bead this big starts to feel gravity / wind more than the glass holds it
     float gravity = 0.9f;          // glass heights per second^2 at the bead's critical size; scales running speed
     float wind = 1.0f;             // how hard speed blows drops up the glass
@@ -103,7 +103,7 @@ struct Cfg {
     float evaporate = 0.00020f;    // beads shrink by this much (glass heights) per second in still air ...
     float shear = 0.0016f;         // ... and by up to this much more at full speed, as the airflow shaves the small ones off
     float filmResidual = 0.10f;    // fraction of the film a wiper pass leaves behind
-    int maxDrops = 450;
+    int maxDrops = 600;
     float maxRidge = 1.0f;
 };
 
@@ -155,7 +155,7 @@ public:
             const float rMax = cfg.rMin + (cfg.rMax - cfg.rMin) * (0.35f + 0.65f * rain);
             for (int k = 0; k < n && (int)drops.size() < cfg.maxDrops; ++k) {
                 const float u = rng.next();
-                drops.push_back({rng.next(), rng.next(), cfg.rMin + (rMax - cfg.rMin) * u * u * u, 0.f, 0.f, false});   // many small, few large
+                drops.push_back({rng.next(), rng.next(), cfg.rMin + (rMax - cfg.rMin) * u * u, 0.f, 0.f, false});   // many small, few large
             }
         }
         // 2. a fine film from the mist of tiny drops (and wet-road spray), more when fast
@@ -194,7 +194,7 @@ public:
                 if (i == j || drops[j].r <= 0.f) continue;
                 const float dx = (drops[i].x - drops[j].x) * aspect, dy = drops[i].y - drops[j].y, rr = drops[i].r + drops[j].r;
                 if (dx * dx + dy * dy < rr * rr * 0.6f) {
-                    drops[i].r = std::min(0.03f, std::sqrt(drops[i].r * drops[i].r + drops[j].r * drops[j].r));
+                    drops[i].r = std::min(0.016f, std::sqrt(drops[i].r * drops[i].r + drops[j].r * drops[j].r));
                     drops[j].r = 0.f;
                 }
             }
