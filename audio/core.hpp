@@ -69,7 +69,7 @@ struct Settings {
     bool normalizeSounds = true;       // bring all sound files to a common loudness when loading
     double eventLevel = 1.5, rumbleLevel = 1.0;   // impacts and landings, and road-edge rumble
     double squeakLevel = 0.2, bottomLevel = 0.27;  // suspension creaks and bump-stop thumps
-    double stoneLevel = 0.55;          // stones and debris thrown at the car (separate from impacts: they are quick, light sounds)
+    double stoneLevel = 0.62;          // stones and debris thrown at the car (separate from impacts: they are quick, light sounds)
     double loopBoost = 2.0;            // extra rolling-noise gain at full slip / very rough ground (0 = flat level)
     double loopLevel = 0.25, squealLevel = 0.5, slideLevel = 0.5;   // mix levels per tyre (each of 4 tyres has its own)
     // Where the squeal and the slide begin, in units of the tyre's grip limit (1 = the limit, from PeakSlipRatio / PeakSlipAngleDeg).
@@ -734,16 +734,19 @@ private:
     // old stone rate divided by the average burst size, so the overall amount of stones stays where it was. Each stone has its own size, drawn
     // from what the ground throws (fine gravel: grit, coarse: rocks), and the size sets its pitch, level and where on the car it lands.
     void stones(const TelemetryFrame& f, SurfaceAnalyzer& a, double dt, IAudioSink& sink, const SetView& sv) {
-        constexpr double kStonesPerSecond = 10.0;      // what a gravel road gives at 90 km/h with the tyres working: fixed, not a setting
+        constexpr double kStonesPerSecond = 18.0;      // the nominal rate on loose ground at 90 km/h with the tyres working (the real rate is lower: patchy ground, partly loose material): fixed, not a setting
         double weight[4], total = 0, spray[4], pushSum = 0;
         for (int w = 0; w < 4; ++w) {
             const WheelAnalyzer& wa = a.wheels[w];
-            spray[w] = std::max(a.speedMs, wa.contactSpeedMs()) * 3.6;                   // km/h
+            // A tyre whose surface moves faster than the ground under it (wheelspin from a standing start, a spin-up out of a corner) digs in and flings
+            // far more than one that only rolls at the same speed, and flings it harder. 8 m/s (about 30 km/h) of slip is digging flat out.
+            const double contact = wa.contactSpeedMs(), dig = clampd((contact - a.speedMs) / 8.0, 0.0, 1.0);
+            spray[w] = std::max(a.speedMs, contact) * 3.6 * (1.0 + dig);                 // km/h, as the stones feel it
             double ground = a.memValid[w] && a.memLoose[w] >= 0.0 ? a.memLoose[w]
                                                                    : 0.8 * clampd(1.0 - wa.inferred[Tarmac], 0.0, 1.0);
             double slip = std::min(wa.slipNorm, 1.0);                                  // wheelspin or sliding: the tyre is throwing material
             const double push = std::max(slip, (double)f.throttle);
-            weight[w] = ground * (0.4 + 0.6 * push) * clampd(spray[w] / 90.0, 0.0, 1.5);
+            weight[w] = ground * (0.4 + 0.6 * push) * clampd(spray[w] / 90.0, 0.0, 2.0);
             pushSum += weight[w] * push; total += weight[w];
         }
         for (PendingStone& p : pending_) p.due -= dt;                                  // the rest of earlier bursts
@@ -772,7 +775,7 @@ private:
     void throwStone(int wheel, double sprayKmh, double decay, SurfaceAnalyzer& a, IAudioSink& sink, const SetView& sv) {
         const double grain = a.memValid[wheel] ? a.memGrain[wheel] : 0.5, hard = a.memValid[wheel] ? a.memHard[wheel] : 0.75;
         const double size = stones::DrawSize(grain, rng_.next());
-        const float gain = (float)(stones::SizeGain(size) * clampd(sprayKmh / 100.0, 0.15, 1.0) * (0.85 + 0.15 * rng_.next()) * decay);
+        const float gain = (float)(stones::SizeGain(size) * clampd(sprayKmh / 80.0, 0.25, 1.0) * (0.85 + 0.15 * rng_.next()) * decay);
         float l, rr;
         panGains(kWheelPan[wheel], gain * kWheelScale[wheel], l, rr);
         stones::StoneInfo info; info.size = (float)size; info.hardness = (float)hard;

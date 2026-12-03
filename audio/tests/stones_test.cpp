@@ -411,13 +411,47 @@ TEST(a_burst_is_a_run_of_stones_from_one_tyre_each_quieter_than_the_last) {
     }
     CHECK(runs > 5);                                                                                 // runs of three or more from one tyre
 }
-TEST(the_overall_stone_rate_is_unchanged_by_the_bursts) {
-    // about 10 stones a second at 90 km/h on deep gravel with the tyres working, as before; bursts only change how they are spread
+TEST(the_overall_stone_rate_is_a_busy_crackle_on_deep_gravel_and_less_when_slower) {
+    // roughly 10 stones a second at 90 km/h on deep gravel with the tyres working (the rate it used to have was too thin to hear as debris);
+    // bursts only change how they are spread
     SizeSink s; runSizes(s, 1, 120.0, 25.0, 1.0f, 2);
     const double perSecond = s.times.size() / 120.0;
-    CHECK(perSecond > 2.0 && perSecond < 14.0);
+    CHECK(perSecond > 6.0 && perSecond < 30.0);
     SizeSink slow; runSizes(slow, 1, 120.0, 8.0, 1.0f, 2);
     CHECK(slow.times.size() < s.times.size());
+    SizeSink mid; runSizes(mid, 17, 120.0, 11.0, 0.5f, 2);                                           // fine gravel at 40 km/h: still audible, not silent
+    CHECK(mid.times.size() / 120.0 > 2.0);
+}
+// ground speed / driven (wheel) speed in m/s: a launch has the wheels turning much faster than the car moves
+struct GainSink : SizeSink { std::vector<double> gain; void triggerStone(int c, float gl, float gr, float r, int w, const stones::StoneInfo& i) override { gain.push_back(std::sqrt((double)gl * gl + (double)gr * gr)); SizeSink::triggerStone(c, gl, gr, r, w, i); } };
+static void runSpin(GainSink& sink, int material, double seconds, double groundMs, double drivenMs, float throttle, uint32_t seed = 1) {
+    FakeSurface m; for (int& i : m.ids) i = material;
+    Settings st = ff(); AudioController c(st, sink, seed); c.setSurfaceMemory(&m);
+    std::mt19937 g(9); std::normal_distribution<float> n(0, 1); double t = 0;
+    for (int i = 0, N = (int)(seconds * 60); i < N; ++i) { t += 1.0 / 60; sink.now = t; c.onFrame(gframe(t, groundMs, drivenMs, -3500.f * (1.f + 0.5f * n(g)), throttle)); }
+}
+static double energyOf(const GainSink& s) { double e = 0; for (double g : s.gain) e += g * g; return e; }
+TEST(wheelspin_from_a_standing_start_throws_more_and_harder_than_rolling_at_the_same_wheel_speed) {
+    GainSink rolling, spinning; runSpin(rolling, 17, 60.0, 12.5, 12.5, 1.0f); runSpin(spinning, 17, 60.0, 1.0, 12.5, 1.0f);   // 45 km/h on the wheels; the car is moving, or it is not
+    CHECK(spinning.gain.size() > 1.6 * rolling.gain.size());
+    CHECK(energyOf(spinning) > 1.6 * energyOf(rolling));
+}
+TEST(a_gravel_launch_is_a_barrage_not_a_trickle) {
+    GainSink s; runSpin(s, 17, 60.0, 1.0, 12.5, 1.0f);
+    CHECK(s.gain.size() / 60.0 > 7.0);                                                                 // used to be about 3 a second
+    double mean = 0; for (double g : s.gain) mean += g; mean /= std::max<size_t>(1, s.gain.size());
+    CHECK(mean * Settings().stoneLevel > 0.15);                                                        // and each one is heard (used to be 0.09)
+}
+TEST(a_launch_on_clean_tarmac_still_throws_nothing) {
+    GainSink s; runSpin(s, 37, 30.0, 1.0, 12.5, 1.0f); CHECK(s.gain.empty());
+}
+TEST(wheelspin_on_the_move_throws_more_than_steady_cruising) {
+    GainSink cruise, drift; runSpin(cruise, 17, 60.0, 25.0, 25.0, 0.6f); runSpin(drift, 17, 60.0, 14.0, 25.0, 1.0f);   // power oversteer: the wheels are 11 m/s faster than the car
+    CHECK(drift.gain.size() > cruise.gain.size());
+}
+TEST(small_stones_are_heard_too) {
+    CHECK(stones::SizeGain(0.0) >= 0.34 && stones::SizeGain(0.14) > 0.45 && stones::SizeGain(1.0) <= 1.0001);
+    CHECK(stones::SizeRate(0.0) > 1.5 && stones::SizeRate(0.0) < 1.7);                                 // grit is still high, but not so high it is only a short tick
 }
 TEST(a_stone_through_the_sink_is_a_slice_and_every_one_makes_a_sound) {
     std::string dir = (std::filesystem::temp_directory_path() / "stone_grain_test").string();

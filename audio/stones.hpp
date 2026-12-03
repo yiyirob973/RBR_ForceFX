@@ -72,9 +72,9 @@ inline double DrawSize(double grain, double u) {
     return clamp01(std::pow(u / 0.96, k));
 }
 // Small stones are high and tick; big ones are low and thud.
-inline double SizeRate(double size) { return lerp(1.75, 0.62, clamp01(size)); }
+inline double SizeRate(double size) { return lerp(1.55, 0.62, clamp01(size)); }
 // Level by size, before speed.
-inline double SizeGain(double size) { return 0.25 + 0.75 * std::pow(clamp01(size), 0.7); }
+inline double SizeGain(double size) { return 0.35 + 0.65 * std::pow(clamp01(size), 0.7); }      // most stones are small: even grit has to be heard
 
 // ---------------------------------------------------------------- bursts
 struct Burst { int count = 1; double gapS[7] = {0, 0, 0, 0, 0, 0, 0}; };   // gap before stone 2, 3, ... (seconds)
