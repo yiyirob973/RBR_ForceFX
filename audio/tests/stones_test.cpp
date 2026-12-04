@@ -142,6 +142,18 @@ TEST(gravel_throws_more_with_speed_and_from_wheelspin_at_a_standstill) {
     CHECK(run(1.0, 14.0, 1.0f, 0.5f, 15.0, ff(), 1, &m) > 0);
     CHECK(run(0.0, 0.0, 0.0f, 0.5f, 10.0, ff(), 1, &m) == 0);        // parked
 }
+TEST(gravel_spray_is_dense_enough_to_feel_at_rally_speed) {
+    // Debris sounded too sparse (about 9 stones a second at 90 km/h, now about 12): coarse gravel at 90 km/h on a moderate throttle must throw a steady spray,
+    // and tarmac sprinkled with gravel a lighter one, while clean tarmac stays silent.
+    FakeSurface m; for (int& i : m.ids) i = 41;
+    const int gravel = run(25.0, 25.0, 0.5f, 0.5f, 20.0, ff(), 1, &m);
+    CHECK(gravel > 20 * 10);                                              // more than 10 stones a second on average (it was about 9)
+    for (int& i : m.ids) i = 45;
+    const int sprinkled = run(25.0, 25.0, 0.5f, 0.5f, 20.0, ff(), 1, &m);
+    CHECK(sprinkled > 20 * 4 && sprinkled < gravel);
+    for (int& i : m.ids) i = 37;
+    CHECK(run(25.0, 25.0, 0.5f, 0.5f, 20.0, ff(), 1, &m) == 0);
+}
 TEST(each_tyre_throws_from_its_own_ground) {
     FakeSurface m; m.ids[0] = 1; m.ids[2] = 1; m.ids[1] = 37; m.ids[3] = 37;   // left tyres on gravel, right tyres on clean tarmac
     FakeSink sink; run(25.0, 25.0, 0.5f, 0.5f, 30.0, ff(), 1, &m, &sink);
