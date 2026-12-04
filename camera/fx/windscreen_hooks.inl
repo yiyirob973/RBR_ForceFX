@@ -3,7 +3,11 @@
 // Draw once per frame, from whichever hook point is selected. The stamp check stops a stale flag from drawing over menus.
 void wsDrawFrom(int point, void* dev) {
     if (g_cfg.wsDrawAt != point || !g_wsArmed || !dev || g_wsLastDrawn == g_wsFrameNo || (GetTickCount() - g_wsStamp) >= 100) return;
-    if (wsDraw((IDirect3DDevice9*)dev)) g_wsLastDrawn = g_wsFrameNo;
+    LARGE_INTEGER perfT0; QueryPerformanceCounter(&perfT0);
+    if (wsDraw((IDirect3DDevice9*)dev)) {
+        g_wsLastDrawn = g_wsFrameNo;
+        const double ms = wsMsSince(perfT0); g_wsPerf.frameSum += ms; g_wsPerf.frameMax = std::max(g_wsPerf.frameMax, ms); ++g_wsPerf.frameN;       // the whole windscreen frame: step, building the lists and submitting the draw calls
+    }
 }
 HRESULT __stdcall hkEndScene(void* dev) { wsDrawFrom(0, dev); return g_origEndScene(dev); }          // DrawAt=0: end of frame (over the HUD)
 HRESULT __stdcall hkReset(void* dev, void* pp) { wsReleaseDeviceObjects(); return g_origReset(dev, pp); }

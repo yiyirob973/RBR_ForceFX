@@ -200,7 +200,7 @@ bool wsDraw(IDirect3DDevice9* d) {
             const float rh = std::min(rpx, 0.013f * H * std::max(0.5f, g_cfg.wsDropSize)), hw = rh * sc * 1.08f, hh = hw * stretch;
             const int cell = moving ? 1 : 0;
             if (useRefr && rpx >= g_cfg.wsRefractMinPx) {
-                emitRefr(g_wsVRefr, dr.x * W, dr.y * H, hw, hh, ang, rgba(0.90f, 0.92f, 0.93f, op * lf * 0.85f), cell * 0.5f, 0.f, cell * 0.5f + 0.5f, 1.f, refK);
+                emitRefr(g_wsVRefr, dr.x * W, dr.y * H, hw, hh, ang, rgba(1.0f, 1.0f, 1.0f, op * lf * 0.85f), cell * 0.5f, 0.f, cell * 0.5f + 0.5f, 1.f, refK);       // clear water does not darken what is behind it
                 quad(g_wsVShade, dr.x * W, dr.y * H, hw, hh, ang, rgba(1.f, 1.f, 1.f, op * lf), cell * 0.5f, 0.f, cell * 0.5f + 0.5f, 1.f);
             } else {
                 quad(g_wsVSprite, dr.x * W, dr.y * H, hw, hh, ang, rgba(1.f, 1.f, 1.f, op * 0.9f * lf), 0.f, 0.f, 1.f, 1.f);

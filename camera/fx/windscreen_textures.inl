@@ -94,7 +94,13 @@ float wsFbm(float x, float y, int seed, int oct) {
 // Glass coverage grids (viewport fractions): film = water haze from rain / snow impacts, dirt = mud haze. They blur the view behind the glass in proportion,
 // fill up while it rains, and the wipers clear them (dirt only partly, so it smears).
 constexpr int kGX = 80, kGY = 45;
-float g_wsFilm[kGX * kGY], g_wsDirt[kGX * kGY];
+static_assert(kGX == wsg::kGX && kGY == wsg::kGY, "the renderer's grids and the glass layer must be the same size");
+// CPU time the windscreen takes, for the log (every ten seconds): the glass step alone, and the whole frame's windscreen work (step plus building and submitting the draw calls).
+struct WsPerf { double simSum = 0, simMax = 0, frameSum = 0, frameMax = 0; int simN = 0, frameN = 0; } g_wsPerf;
+double wsMsSince(const LARGE_INTEGER& a) { LARGE_INTEGER b; QueryPerformanceCounter(&b); return g_qf.QuadPart > 0 ? (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)g_qf.QuadPart : 0.0; }
+wsg::Glass g_wsGlass;                                           // THE state of the windscreen: water, snow and dirt (see ws_glass.hpp)
+float (&g_wsFilm)[kGX * kGY] = g_wsGlass.film;                 // the grids the renderer reads are the glass layer's own
+float (&g_wsDirt)[kGX * kGY] = g_wsGlass.dirt;
 float g_wsBow[2] = {0.f, 0.f}, g_wsGhost[2][2] = {{0.f, 0.f}, {0.f, 0.f}};      // wiper: water ridge pushed ahead of each blade, motion-blur ghost angles
 void wsGridAdd(float* g, float x, float y, float rc, float amount) {
     const float cx = x * (float)kGX - 0.5f, cy = y * (float)kGY - 0.5f;
