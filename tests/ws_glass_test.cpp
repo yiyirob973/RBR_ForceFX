@@ -350,4 +350,51 @@ TEST(rain_washes_dirt_off_the_glass_but_dry_weather_does_not) {
     CHECK(wet.dirtVolume() < d0 * 0.4); CHECK(rel(cloudless.dirtVolume(), d0, 1e-6));
 }
 
+// ================================================================================================ mud does not all look the same
+TEST(a_clod_keeps_the_picture_it_was_thrown_as) {
+    Glass g = dry();
+    g.landDirt(0.2f, 0.2f, 0.02f, 0.f, 0.2f, 0.5f, 3);        // a big clod, picture 3
+    g.landDirt(0.5f, 0.5f, 0.012f, 0.f, 0.2f, 0.5f, 5);       // a loose clump (kMudSpray)
+    g.landDirt(0.8f, 0.8f, 0.012f, 0.f, 0.2f, 0.5f, 7);       // the other clump picture (kMudSpray2)
+    g.landDirt(0.2f, 0.8f, 0.010f, 0.f, 0.2f, 0.5f);          // no picture given: it falls back on its own shape, 0..3
+    run(g, still(), 0.5f);                                     // (a clod that slides sheds small crumbs: only the four real clods are looked at)
+    int seen3 = 0, seen5 = 0, seen7 = 0, fallback = 0;
+    for (const Body& b : g.bodies) if (b.d > 7e-7f) {
+        const MudLook m = mudLook(b); CHECK(m.variant >= 0 && m.variant <= 7);
+        if (b.look == 3) { ++seen3; CHECK(m.variant == 3); } else if (b.look == 5) { ++seen5; CHECK(m.variant == 5); } else if (b.look == 7) { ++seen7; CHECK(m.variant == 7); }
+        else { ++fallback; CHECK(b.look == -1 && m.variant <= 3); }
+    }
+    CHECK(seen3 == 1 && seen5 == 1 && seen7 == 1 && fallback == 1);
+}
+TEST(the_picture_survives_a_merge_and_a_wipe) {
+    Glass g = dry();
+    g.landDirt(0.33f, 0.5f, 0.01f, 0.f, 0.2f, 0.5f, 5); g.landDirt(0.335f, 0.5f, 0.004f, 0.f, 0.2f, 0.5f, 2);   // the small one lands on the big one
+    CHECK(g.bodies.size() == 1 && g.bodies[0].look == 5);
+    g.wipe(kSweep);
+    for (const Body& b : g.bodies) if (b.d > 0.f) CHECK(mudLook(b).variant == 5);
+}
+TEST(wet_mud_is_darker_than_dry_and_small_splashes_are_thinner_than_clods) {
+    Body wet = mud(0.5f, 0.5f, 0.02f, 1.f), dryB = mud(0.5f, 0.5f, 0.02f, 0.f), small = mud(0.5f, 0.5f, 0.004f, 0.f);
+    CHECK(mudLook(wet).shade < mudLook(dryB).shade - 0.1f);
+    CHECK(mudLook(small).fade < mudLook(dryB).fade - 0.1f);
+    CHECK(mudLook(dryB).fade <= 1.f && mudLook(small).fade >= 0.6f);
+}
+TEST(mud_differs_from_clod_to_clod) {
+    float lo = 9.f, hi = 0.f; float stLo = 9.f, stHi = 0.f;
+    for (int v = 0; v < 4; ++v) for (int k = 0; k < 5; ++k) {
+        Body b = mud(0.5f, 0.5f, 0.012f, 0.3f); b.var = v; b.rot = 0.37f * (float)(k + 1); b.asp = 0.8f + 0.1f * (float)k;
+        const MudLook m = mudLook(b); lo = std::min(lo, m.shade); hi = std::max(hi, m.shade); stLo = std::min(stLo, m.stretch); stHi = std::max(stHi, m.stretch);
+    }
+    CHECK(hi - lo > 0.12f);                                    // the colours are not all the same
+    CHECK(stHi - stLo > 0.3f);                                 // and the blobs are not all round
+    Body smear = mud(0.5f, 0.5f, 0.012f, 0.f); smear.look = 4; smear.asp = 1.3f;
+    CHECK(near(mudLook(smear).stretch, 1.f));                  // a smear keeps its own long shape
+}
+TEST(the_wipe_counts_what_it_pushed_and_what_it_only_smeared) {
+    Glass g = dry(); const uint32_t s0 = g.sweeps;
+    g.wipe(kSweep); CHECK(g.sweeps == s0 + 1 && g.pushedN == 0);
+    for (int i = 0; i < 20; ++i) g.bodies.push_back(water(0.31f + 0.004f * (float)i, 0.5f, 0.004f));
+    g.wipe(kSweep); CHECK(g.pushedN + g.smearedN >= 10);
+}
+
 int main() { return mini::RunAll(); }

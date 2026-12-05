@@ -19,7 +19,7 @@ void Logf(const char* fmt, ...) { char b[512]; va_list ap; va_start(ap, fmt); vs
 
 using namespace ForceFX;
 
-static const unsigned long long kGolden = 0xd7104c1fa0f2901fULL;
+static const unsigned long long kGolden = 0x67bd7a1f7eb696ebULL;
 
 static unsigned g_seed = 12345;
 static float rf() { g_seed = g_seed * 1664525u + 1013904223u; return (float)((g_seed >> 8) & 0xFFFF) / 65535.0f; }

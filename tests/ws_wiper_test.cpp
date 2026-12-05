@@ -76,4 +76,53 @@ TEST(sweep_of_a_turning_blade_moves_the_outer_end_further) {
     CHECK(std::hypot(ox, oy) > std::hypot(ix, iy));
 }
 
+
+// ================================================================================================ finding a swinging blade (slow wipers too)
+// A wiper element for the hunter: swings between -1 and 1 with 'hp' seconds per half-stroke, with an optional rest at the park position, sampled at 60 Hz.
+static float wiperValue(float t, float hp, float rest) {
+    const float cyc = 2.f * hp + rest, u = std::fmod(t, cyc);
+    if (u < hp) return std::cos(3.14159265f * u / hp);                       // up
+    if (u < 2.f * hp) return -std::cos(3.14159265f * (u - hp) / hp);         // and back
+    return 1.f;                                                              // parked
+}
+// What wsHuntTick/wsHuntReport do with it: watch for the window, test, and either keep watching longer or start fresh. Returns the seconds it took to see the
+// swing, or -1 if it never did within 120 s.
+static float timeToRecognise(float hp, float rest) {
+    ScanStat st{}; float win = kHuntWinStart, t0 = 0.f;
+    for (float t = 0.f; t < 120.f; t += 1.f / 60.f) {
+        scanUpdate(st, wiperValue(t, hp, rest), t);
+        if (t - t0 < win) continue;
+        t0 = t; float m, cv, r; const bool found = scanSwings(st, m, cv, r);
+        if (found) return t;
+        if (!huntKeepNumbers(win, false)) st = ScanStat{};
+        win = huntWindowNext(win, false);
+    }
+    return -1.f;
+}
+TEST(a_fast_wiper_is_recognised_in_the_first_window) {
+    const float t = timeToRecognise(0.7f, 0.f); CHECK(t > 0.f && t < 6.5f);
+}
+TEST(a_slow_wiper_with_2_seconds_per_half_stroke_used_to_be_invisible_and_is_now_recognised) {
+    ScanStat st{}; for (float t = 0.f; t < 6.f; t += 1.f / 60.f) scanUpdate(st, wiperValue(t, 2.2f, 0.f), t);
+    float m, cv, r; CHECK(!scanSwings(st, m, cv, r));                            // one 6 s window is not enough: only 2 half-strokes were measured
+    const float t = timeToRecognise(2.2f, 0.f); CHECK(t > 0.f && t <= 24.5f);    // with the window growing it is
+}
+TEST(a_slow_wiper_that_rests_between_strokes_is_recognised_too) {
+    const float t = timeToRecognise(2.0f, 1.5f); CHECK(t > 0.f && t <= 30.5f);
+}
+TEST(things_that_do_not_swing_regularly_are_never_taken_for_a_wiper) {
+    ScanStat steer{}, still{}; uint32_t s = 7; float v = 0.f;
+    for (float t = 0.f; t < 30.f; t += 1.f / 60.f) {
+        s ^= s << 13; s ^= s >> 17; s ^= s << 5; v += ((float)(s & 0xFFFF) / 65536.f - 0.5f) * 0.2f; v = std::max(-1.f, std::min(1.f, v));      // a wandering value, like a steering wheel
+        scanUpdate(steer, v, t); scanUpdate(still, 0.5f, t);
+    }
+    float m, cv, r; CHECK(!scanSwings(steer, m, cv, r)); CHECK(!scanSwings(still, m, cv, r));
+    ScanStat nan{}; scanUpdate(nan, 1.f, 0.f); scanUpdate(nan, std::numeric_limits<float>::quiet_NaN(), 0.1f); CHECK(!scanSwings(nan, m, cv, r));
+}
+TEST(the_hunt_window_grows_while_nothing_swings_keeps_its_length_once_something_does_and_starts_over_at_the_top) {
+    float w = kHuntWinStart; const float want[] = {12.f, 18.f, 24.f, 30.f, 6.f};
+    for (float x : want) { CHECK(huntKeepNumbers(w, false) == (x != 6.f)); w = huntWindowNext(w, false); CHECK(near(w, x)); }
+    CHECK(near(huntWindowNext(12.f, true), 12.f)); CHECK(!huntKeepNumbers(12.f, true));
+}
+
 int main() { return mini::RunAll(); }

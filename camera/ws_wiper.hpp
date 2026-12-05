@@ -77,6 +77,53 @@ inline bool swept(const Seg& a, const Seg& b, float x, float y, float margin) {
     return false;
 }
 
+// ================================================================================================ finding a swinging blade
+// The car's wipers are an ordinary 3D model, so the plugin looks for the draw whose placement swings back and forth with a regular rhythm. ScanStat follows one
+// number (one element of an object's matrix) and measures that rhythm: the time between its reversals.
+struct ScanStat { float minV, maxV, hi, lo, hiT, loT, lastRevT, sumHP, sumHP2; int dir, n; bool init, bad; float lastHp, sumFP, sumFP2; int nFP; };
+inline void scanUpdate(ScanStat& s, float v, float t) {
+    if (!std::isfinite(v) || std::fabs(v) > 1.0e6f) { s.bad = true; return; }
+    if (!s.init) { s = ScanStat{}; s.init = true; s.minV = s.maxV = s.hi = s.lo = v; s.hiT = s.loT = t; return; }
+    s.minV = std::min(s.minV, v); s.maxV = std::max(s.maxV, v);
+    const float thr = std::max(0.10f * (s.maxV - s.minV), 1e-3f);
+    auto rev = [&](float at) {
+        if (s.lastRevT > 0.f) {
+            const float hp = at - s.lastRevT; s.n++; s.sumHP += hp; s.sumHP2 += hp * hp;
+            if (s.lastHp > 0.f) { const float fp = hp + s.lastHp; s.nFP++; s.sumFP += fp; s.sumFP2 += fp * fp; }      // a full up-and-back: constant even when the wiper rests at one end
+            s.lastHp = hp;
+        }
+        s.lastRevT = at;
+    };
+    if (s.dir == 0) {
+        s.hi = std::max(s.hi, v); s.lo = std::min(s.lo, v);
+        if (s.hi - s.lo > thr) { s.dir = (v >= 0.5f * (s.hi + s.lo)) ? 1 : -1; s.hi = s.lo = v; s.hiT = s.loT = t; }
+    } else if (s.dir == 1) {
+        if (v > s.hi) { s.hi = v; s.hiT = t; }
+        else if (s.hi - v > thr) { rev(s.hiT); s.dir = -1; s.lo = v; s.loT = t; }
+    } else {
+        if (v < s.lo) { s.lo = v; s.loT = t; }
+        else if (v - s.lo > thr) { rev(s.loT); s.dir = 1; s.hi = v; s.hiT = t; }
+    }
+}
+// Is this number swinging like a wiper: at least 4 measured half-strokes, 0.25-4 s each on average, a regular full cycle (cv < 0.25: a wiper that rests at the end of
+// each stroke has uneven half-strokes but the same full cycle every time), and a real range. Gives the mean half-stroke, the irregularity of the cycle and the range.
+inline bool scanSwings(const ScanStat& s, float& meanHp, float& cv, float& range) {
+    if (!s.init || s.bad || s.n < 4 || s.nFP < 3) return false;
+    const float mean = s.sumHP / (float)s.n, fpMean = s.sumFP / (float)s.nFP, fpVar = std::max(0.f, s.sumFP2 / (float)s.nFP - fpMean * fpMean);
+    meanHp = mean; cv = std::sqrt(fpVar) / std::max(fpMean, 1e-3f); range = s.maxV - s.minV;
+    return !(mean < 0.25f || mean > 4.f || cv >= 0.25f || range < 0.08f);
+}
+// How long the next watching window is. It starts at 6 s, which is enough for a fast wiper (about 0.7 s per half-stroke gives 8 measured half-strokes). A slow wiper
+// (2 s or more per half-stroke) shows only 2 or 3 in 6 s and could never be recognised, so while nothing swings the window grows by 6 s up to 30 s (the numbers are
+// kept, not restarted). Once something swings, the length that found it is kept so the next window is comparable.
+constexpr float kHuntWinStart = 6.f, kHuntWinStep = 6.f, kHuntWinMax = 30.f;
+inline float huntWindowNext(float cur, bool anyCandidate) {
+    if (anyCandidate) return cur;
+    return cur + kHuntWinStep <= kHuntWinMax + 0.01f ? cur + kHuntWinStep : kHuntWinStart;
+}
+// True when the numbers are kept for the next report (the window grew) rather than cleared (a fresh window).
+inline bool huntKeepNumbers(float cur, bool anyCandidate) { return !anyCandidate && cur + kHuntWinStep <= kHuntWinMax + 0.01f; }
+
 // ================================================================================================ random numbers
 struct Rng {
     uint32_t s = 2463534242u;

@@ -5,30 +5,30 @@ struct Cfg {
     int   apply = 1, log = 0, anyExe = 0, method = 4, autoFallback = 1, maxApplyHz = 0, diag = 0, diagDeep = 0, diagAfter = 300, test = 0, toggleKey = 121, reloadKey = 120, needCtrl = 1;
     float intensity = 1.0f;
     // [Input]  (NGP accelerations look like g: peaks ~0.5-1)
-    float smooth = 0.35f, accelClamp = 2.5f, deadZone = 0.06f, minSpeed = 5.f, fullSpeed = 25.f, yawFloor = 0.2f, steerFloor = 0.1f;
+    float smooth = 0.35f, accelClamp = 2.5f, deadZone = 0.06f, minSpeed = 0.f, fullSpeed = 10.f, yawFloor = 0.2f, steerFloor = 0.1f;
     int   invSurge = 1, invSway = 1, invHeave = 1, invYaw = 1, invSteer = 1;     // 1 or -1: flips an NGP signal
     // [Translation]  metres of static head offset per unit of acceleration
-    float kSurge = 0.012f, kSway = 0.014f, kHeave = 0.005f, brakeBoost = 1.15f;
-    float torsoShare = 0.70f, torsoFreq = 1.2f, torsoDamp = 0.85f, neckFreq = 3.0f, neckDamp = 0.60f;
+    float kSurge = 0.028f, kSway = 0.014f, kHeave = 0.005f, brakeBoost = 1.8f;
+    float torsoShare = 0.70f, torsoFreq = 1.2f, torsoDamp = 0.85f, neckFreq = 3.0f, neckDamp = 0.50f;
     // [Bumps]
-    float bumpGain = 0.0015f, bumpFreq = 6.0f, bumpDamp = 0.45f, bumpTau = 0.25f, bumpThreshold = 0.15f;
+    float bumpGain = 0.0015f, bumpFreq = 6.0f, bumpDamp = 0.65f, bumpTau = 0.25f, bumpThreshold = 0.15f;
     // [Rotation]  degrees
-    float pitchPerG = 0.6f, pitchFreq = 2.8f, pitchDamp = 0.60f;
-    float rollPerG = 1.0f, rollFreq = 2.4f, rollDamp = 0.60f, horizonLock = 0.0f, carRollScale = 1.0f; int invCarRoll = 1;   // roll: Method 4 only
-    float lookYaw = 1.8f, lookSteerMix = 0.40f, lookFreq = 1.0f, lookDamp = 0.90f;
+    float pitchPerG = 1.55f, pitchFreq = 2.8f, pitchDamp = 0.58f;
+    float rollPerG = 1.3f, rollFreq = 2.4f, rollDamp = 0.60f, horizonLock = 0.0f, carRollScale = 1.0f; int invCarRoll = 1;   // roll: Method 4 only
+    float lookYaw = 2.f, lookSteerMix = 0.47f, lookFreq = 1.0f, lookDamp = 0.90f;
     // [Shift]
-    float shiftKick = 0.05f;
+    float shiftKick = 0.f;
     // [Impact]  crashes, jumps and landings
     float impactScale = 1.0f, crashThr = 3.0f, crashIgnore = 15.f, crashKick = 0.25f, crashPitchKick = 25.f, crashRollKick = 25.f, crashCooldown = 0.4f, maxKick = 0.5f;
-    float airFrac = 0.08f, landFrac = 0.30f, airMs = 120.f, airRef = 0.9f, landRefG = 2.5f, landMinS = 0.25f, landMaxS = 2.0f;
-    float landKick = 0.20f, landPitchKick = 10.f, airLift = 0.004f;
-    float shakePos = 0.010f, shakeAng = 1.2f, shakeFreq1 = 11.f, shakeFreq2 = 17.f, shakeDecay = 0.35f, shakeGain = 0.30f;
+    float airFrac = 0.08f, landFrac = 0.30f, airMs = 120.f, airRef = 0.6f, landRefG = 2.5f, landMinS = 0.25f, landMaxS = 2.0f;
+    float landKick = 0.25f, landPitchKick = 10.f, airLift = 0.010f;
+    float shakePos = 0.f, shakeAng = 1.2f, shakeFreq1 = 11.f, shakeFreq2 = 17.f, shakeDecay = 0.35f, shakeGain = 0.f;
     // [Limits]
     float maxPos = 0.025f, maxAng = 3.0f, maxRoll = 3.0f;
     // [Windscreen]  proof-of-concept overlay
-    int   wsRainSource = 1, wsWetFromGame = 0, wsDrawAt = 1, wsDepthTest = 1, wsEnable = 0, wsMode = 3, wsDrops = 450, wsMud = 16, wsSignSway = 1, wsSignSurge = 1, wsToggleKey = 119,
-          wsWiperSource = 1, wsWiperAxis = 0, wsWiperAxisSign = 1, wsHideGameWipers = 0, wsWiperDraw = 0, wsMicro = 3500, wsPools = 0, wsHideGameFx = 1, wsRefraction = 1, wsSnowMax = 140, wsMudSmear = 1, wsWipers = 0, wsWiperAuto = 1, wsWiperDebug = 0, wsWiperSyncKey = 118, wsFly = 1, wsWiperBow = 1, wsWiperBlur = 1, wsGround = 1, wsWiperMeasure = 1, wsCarryOver = 1;
-    float wsRainLight = 0.45f, wsRainHeavy = 1.0f, wsMudDry = 0.15f, wsMudDamp = 0.7f, wsMudWet = 1.0f, wsSpeedRef = 120.f, wsRainLevel = 0.7f, wsRoughRef = 0.25f, wsRain = 100.f, wsMudRate = 6.f, wsTrail = 3.f, wsGlassDist = 0.9f, wsDropSize = 1.0f, wsMudSize = 1.0f, wsOpacity = 1.0f, wsWind = 1.0f, wsGravity = 1.0f,
+    int   wsRainSource = 1, wsWetFromGame = 0, wsDrawAt = 1, wsDepthTest = 1, wsEnable = 0, wsMode = 3, wsDrops = 450, wsMud = 30, wsSignSway = 1, wsSignSurge = 1, wsToggleKey = 119,
+          wsWiperSource = 1, wsWiperAxis = 0, wsWiperAxisSign = 1, wsHideGameWipers = 0, wsWiperDraw = 0, wsMicro = 4000, wsPools = 0, wsHideGameFx = 1, wsRefraction = 1, wsSnowMax = 140, wsMudSmear = 1, wsWipers = 1, wsWiperAuto = 1, wsWiperDebug = 0, wsWiperSyncKey = 118, wsFly = 1, wsWiperBow = 1, wsWiperBlur = 1, wsGround = 1, wsWiperMeasure = 1, wsCarryOver = 1;
+    float wsRainLight = 0.45f, wsRainHeavy = 1.0f, wsMudDry = 0.15f, wsMudDamp = 0.7f, wsMudWet = 1.0f, wsSpeedRef = 120.f, wsRainLevel = 0.7f, wsRoughRef = 0.25f, wsRain = 100.f, wsMudRate = 10.f, wsTrail = 3.f, wsGlassDist = 0.9f, wsDropSize = 1.0f, wsMudSize = 1.0f, wsOpacity = 1.0f, wsWind = 1.0f, wsGravity = 1.0f,
           wsWiperLenM = 0.5f, wsMicroRate = 380.f, wsVeil = 0.7f, wsPoolMinPx = 8.f, wsRefractK = 2.0f, wsRefractMinPx = 4.0f, wsSnowLight = 0.5f, wsSnowHeavy = 1.0f, wsSnowLevel = 0.f, wsSnowRate = 18.f, wsSnowMelt = 14.f, wsSnowSize = 1.0f, wsMudSnow = 0.6f,
           wsWiperPeriod = 1.4f, wsWiperPause = 0.f, wsGrimeLife = 300.f, wsCarryMinutes = 10.f, wsWiperInner = 0.25f,
           wsDirt = 1.0f, wsGlow = 0.05f, wsFlyTime = 0.28f, wsMudR = 0.52f, wsMudG = 0.40f, wsMudB = 0.28f, wsWiperThick = 1.0f, wsFilmDecay = 0.15f, wsSpray = 1.0f,

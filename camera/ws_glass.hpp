@@ -50,6 +50,7 @@ struct Body {
     float vx = 0.f, vy = 0.f;          // glass heights per second
     float age = 0.f, rot = 0.f, asp = 1.f;
     int var = 0;                       // which of the drawn shapes, fixed for life
+    int look = -1;                     // dirt only: the mud picture it was thrown as (0-3 clod, 4 smear, 5 and 7 spray clump, 6 speckle), -1 = pick from var
     bool running = false;
     float vol() const { return w + s + d; }
     float r() const { return std::cbrt(std::max(0.f, w + s + d)); }
@@ -101,6 +102,7 @@ public:
     Rng rng;
     double drained = 0.0;              // water that ran off the bottom edge (volume), for the tests and the log
     float moved = 0.f;                 // volume the wipers have moved since the renderer last took this (it draws the bow wave from it)
+    uint32_t sweeps = 0, pushedN = 0, smearedN = 0;   // diagnostics: wipe() calls, bodies pushed ahead of the rubber, bodies the rubber only smeared (the log reports them)
 
     // ---------------------------------------------------------------- accounting (volumes)
     float cellArea() const { return (aspect / (float)kGX) * (1.f / (float)kGY); }
@@ -182,8 +184,8 @@ public:
     void landWater(float x, float y, float r) { Body b; b.x = x; b.y = y; b.w = cube(r); add(b); }
     void landSnow(float x, float y, float r) { Body b; b.x = x; b.y = y; b.s = b.s0 = cube(r); add(b); }
     // 'wet' 0..1: how much water the clod holds (wet mud is a wet blob and spreads, dry dirt is a crust). speed 0..1: how hard it hit (spreads the haze).
-    void landDirt(float x, float y, float r, float tint, float wet, float speed = 0.5f) {
-        const float v = cube(r); Body b; b.x = x; b.y = y; b.d = v * (1.f - 0.5f * wet); b.w = v * 0.5f * wet; b.tint = tint;
+    void landDirt(float x, float y, float r, float tint, float wet, float speed = 0.5f, int look = -1) {
+        const float v = cube(r); Body b; b.x = x; b.y = y; b.d = v * (1.f - 0.5f * wet); b.w = v * 0.5f * wet; b.tint = tint; b.look = look;
         add(b);
         addDirtVolume(x, y, v * 0.25f * (0.4f + speed), tint, 2.f + r * 110.f);   // the haze around the impact (a share of the volume: the rest is the clod)
     }
@@ -228,7 +230,8 @@ private:
         const float da = a.d, db = b.d;
         a.x = (a.x * va + b.x * vb) / v; a.y = (a.y * va + b.y * vb) / v;
         a.vx = (a.vx * va + b.vx * vb) / v; a.vy = (a.vy * va + b.vy * vb) / v;
-        if (db > da) a.tint = b.tint;
+        if (db > da) { a.tint = b.tint; if (b.look >= 0) a.look = b.look; }
+        else if (a.look < 0 && b.look >= 0) a.look = b.look;
         a.w += b.w; a.s += b.s; a.d += b.d; a.s0 += b.s0;
         a.running = a.running || b.running;
     }
@@ -424,6 +427,7 @@ public:
         const float by0 = std::min(std::min(sw.a.iy, sw.a.oy), std::min(sw.b.iy, sw.b.oy)), by1 = std::max(std::max(sw.a.iy, sw.a.oy), std::max(sw.b.iy, sw.b.oy));
         const float reach = cfg.bladeHalf + std::max(0.05f, cell_);
         const bool box = std::isfinite(bx0) && std::isfinite(bx1) && std::isfinite(by0) && std::isfinite(by1);
+        ++sweeps;
         for (Body& b : bodies) {
             if (box) { const float X = b.x * aspect; if (X < bx0 - reach || X > bx1 + reach || b.y < by0 - reach || b.y > by1 + reach) continue; }     // nowhere near the rubber
             float dx = 0.f, dy = 0.f;
@@ -437,10 +441,10 @@ public:
             if (df > 0.5f) pPush = 0.30f + 0.65f * vf;
             if (rng.next() > pPush) {                                      // it stays: the rubber smears part of it into a thin film or a dirt streak
                 const float smear = df > 0.5f ? 0.45f : 0.08f;
-                smearBody(b, smear, ux, uy);
+                smearBody(b, smear, ux, uy); ++smearedN;
                 continue;
             }
-            moved += b.vol();
+            moved += b.vol(); ++pushedN;
             b.x += (dx + ux * r * 1.15f) / aspect; b.y += dy + uy * r * 1.15f;      // pushed, and rides a little ahead of the rubber
             b.vx = b.vy = 0.f; b.running = false;
             if (b.w > 0.f && size > 0.5f) {                                // a little of the water is left behind as a thin film
@@ -502,6 +506,21 @@ private:
         }
     }
 };
+
+// How a dirt body is drawn. Every clod used to come out as one of four round blobs of the same colour and opacity: the shape it was thrown as was
+// thrown away on landing. Now the picture it was thrown as is kept (clods, loose clumps, speckle), its stretch comes from the body, wet mud is darker
+// and glossier than dry crust, and small splashes are thinner than big clods.
+struct MudLook { int variant; float shade, stretch, fade; };
+inline MudLook mudLook(const Body& b) {
+    const float v = b.vol(), r = std::cbrt(std::max(0.f, v)), wet = b.wetFrac();
+    MudLook m;
+    m.variant = (b.look >= 0 && b.look <= 7) ? b.look : (b.var & 3);
+    const float per = 0.90f + 0.045f * (float)(b.var & 3) + 0.05f * std::fmod(std::fabs(b.rot), 1.f);     // a fixed difference from clod to clod
+    m.shade = sat(per * (1.12f - 0.34f * wet), 0.6f, 1.2f);                                              // wet mud is darker, dry crust paler
+    m.stretch = (m.variant == 4) ? 1.f : sat(b.asp, 0.8f, 1.3f);                                           // a smear keeps its own long shape
+    m.fade = sat(0.62f + 0.38f * r / 0.02f, 0.62f, 1.f);                                                  // a small splash is thinner than a clod
+    return m;
+}
 
 // Follows one blade across frames: the pose from the game's wiper stroke and the blade's geometry, turned into what it swept since the last frame.
 struct BladeTracker {

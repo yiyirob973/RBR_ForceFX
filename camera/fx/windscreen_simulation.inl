@@ -44,7 +44,7 @@ void wsMudLand(const WsFly& f) {                                       // a clod
     const float wet = clamp01(0.2f + 0.6f * g_wsRainEff + (g_wsSnowEff > 0.01f ? 0.3f : 0.f) + (g_wsGround.ok ? 0.4f * g_wsGround.mudMul : 0.f));      // how wet the dirt is
     if (f.kind == 3) { g_wsGlass.landMist(f.x1, f.y1, v * 0.6f, v * 0.4f, (float)f.tint); return; }                                                    // fine dirty spray: wets and hazes the glass
     if (g_wsCnt.dirt >= g_cfg.wsMud) { g_wsGlass.addDirtVolume(f.x1, f.y1, v * 0.8f, (float)f.tint, 3.f); return; }                  // as many clods as the Mud setting allows: more dirt smears into the haze
-    g_wsGlass.landDirt(f.x1, f.y1, f.r, (float)f.tint, wet, 0.3f + 0.7f * g_wsSpdN); ++g_wsCnt.dirt;
+    g_wsGlass.landDirt(f.x1, f.y1, f.r, (float)f.tint, wet, 0.3f + 0.7f * g_wsSpdN, f.variant); ++g_wsCnt.dirt;      // f.variant: the picture it was thrown as (clod, clump) is kept on the glass
 }
 void wsMudThrow(float power, int tint, bool spray, int wheel = -1) {   // wheel (0 FL, 1 FR, 2 RL, 3 RR): thrown by that tyre, so it leaves from its side                   // a burst of clods (or fine dirty spray) heads for the glass: off your own wheels, or thrown by a car ahead
     const float sz = g_cfg.wsMudSize;
@@ -197,8 +197,9 @@ void wsSyncView() {
         const float v = b.vol(); if (!(v > 1e-14f)) continue;
         const float r = std::cbrt(v), df = b.d / v, sf = b.s / v;
         if (df >= 0.4f) {                                              // dirt: a clod or a smear (slush when there is snow in it)
-            WsMud m{}; m.x = b.x; m.y = b.y; m.r = r; m.rot = b.rot; m.age = std::max(b.age, 0.4f); m.fade = 1.f; m.stretch = 1.f; m.shade = 0.9f + 0.05f * (float)(b.var & 3);
-            m.variant = b.var & 3; m.tint = sf > 0.2f ? (int)wsl::kSlush : std::max(0, std::min((int)wsl::kTints - 1, (int)std::lround(b.tint))); m.dying = false;
+            const wsg::MudLook ml = wsg::mudLook(b);
+            WsMud m{}; m.x = b.x; m.y = b.y; m.r = r; m.rot = b.rot; m.age = std::max(b.age, 0.4f); m.fade = ml.fade; m.stretch = ml.stretch; m.shade = ml.shade;
+            m.variant = ml.variant; m.tint = sf > 0.2f ? (int)wsl::kSlush : std::max(0, std::min((int)wsl::kTints - 1, (int)std::lround(b.tint))); m.dying = false;
             g_wsMud.push_back(m); continue;
         }
         WsDrop d{}; d.x = b.x; d.y = b.y; d.r = r; d.vx = b.vx; d.vy = b.vy; d.age = b.age; d.tx = b.x; d.ty = b.y; d.tr = r; d.rot = b.rot; d.asp = b.asp; d.var = b.var & 3; d.sliding = b.running;
@@ -366,9 +367,11 @@ void wsStep(float dt, float W, float H) {
     static DWORD lastStat = 0; const DWORD nowT = GetTickCount();
     if (nowT - lastStat > 10000) {                                     // every ten seconds: what is on the glass, and the inputs that move it (to check their signs and scale in the log)
         lastStat = nowT; wsr::WiperRaw gwr[2]; const bool realW = gwGet(gwr);
-        Logf("windscreen glass: %d bodies (%d running), film max %.2f, dirt max %.2f, water %.2e snow %.2e dirt %.2e, ran off %.2e | speed %.0f km/h surge %+.2f sway %+.2f shock %.2f | real wipers %s%s",
+        Logf("windscreen glass: %d bodies (%d running), film max %.2f, dirt max %.2f, water %.2e snow %.2e dirt %.2e, ran off %.2e | speed %.0f km/h surge %+.2f sway %+.2f shock %.2f | real wipers %s%s | wipes: blade1 %s blade2 %s, %u sweeps, %u pushed %u smeared",
              (int)g_wsGlass.bodies.size(), g_wsGlass.runners(), g_wsGlass.filmMax(), g_wsGlass.dirtMax(), g_wsGlass.waterVolume(), g_wsGlass.snowVolume(), g_wsGlass.dirtVolume(), g_wsGlass.drained,
-             spd, env.surge, env.sway, env.shock, realW ? "yes" : "no", realW ? (gwr[0].ok ? "" : " (blade A not valid)") : " (timed emulation)");
+             spd, env.surge, env.sway, env.shock, realW ? "yes" : "no", realW ? (gwr[0].ok ? "" : " (blade A not valid)") : " (timed emulation)",
+             g_wsModelBlade[0].ok ? "from the car's mesh" : "emulated (ini geometry)", g_wsModelBlade[1].ok ? "from the car's mesh" : (g_cfg.wsW2Len > 0.f ? "emulated (ini geometry)" : "off"),
+             (unsigned)g_wsGlass.sweeps, (unsigned)g_wsGlass.pushedN, (unsigned)g_wsGlass.smearedN);
         const WsPerf& pf = g_wsPerf;
         Logf("windscreen cpu: glass step avg %.3f ms max %.3f ms (%d frames) | whole windscreen frame incl. draw calls avg %.3f ms max %.3f ms (%d frames) | %.1f%% of a 60 Hz frame on average",
              pf.simN ? pf.simSum / pf.simN : 0.0, pf.simMax, pf.simN, pf.frameN ? pf.frameSum / pf.frameN : 0.0, pf.frameMax, pf.frameN, pf.frameN ? 100.0 * (pf.frameSum / pf.frameN) / 16.67 : 0.0);
