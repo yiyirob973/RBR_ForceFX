@@ -215,14 +215,14 @@ bool wsDraw(IDirect3DDevice9* d) {
         WsBlade bl[2]; wsBlades(bl);
         const float thk = std::max(0.3f, g_cfg.wsWiperThick), aw = 0.0058f * H * thk, bw = 0.0070f * H * thk;
         for (int i = 0; i < 2; ++i) {
-            if (bl[i].len <= 0.f || (g_cfg.wsWiperSource && !g_wsModelBlade[i].ok)) continue;      // with WiperSource=1 nothing is drawn until the real blade pose is known (no doubled wipers)
+            if (bl[i].len <= 0.f || (g_cfg.wsWiperSource && !g_wsModelBlade[i].ok && !g_wsManualDrive)) continue;      // with WiperSource=1 nothing is drawn until the real blade pose is known (no doubled wipers), except for a stroke made by hand
             const float pxv = bl[i].px * W, pyv = bl[i].py * H, L = bl[i].len * H, a = g_wsBladeAng[i], ca = std::cos(a), sa = -std::sin(a);
             const float dir = (g_wsBladeAng[i] - g_wsBladePrev[i]) >= 0.f ? 1.f : -1.f;
             if (g_cfg.wsWiperBow && g_wsBow[i] > 0.03f) {              // the ridge of water the blade pushes ahead of it
                 const float tx = -std::sin(a) * dir, ty = -std::cos(a) * dir, off = bw * 1.15f, k = std::min(1.f, g_wsBow[i]), wd = (1.6f + 3.6f * k) * std::max(0.6f, H / 1080.f);
                 strip(g_wsVTrail, pxv + ca * L * 0.27f + tx * off, pyv + sa * L * 0.27f + ty * off, pxv + ca * L + tx * off, pyv + sa * L + ty * off, wd * 0.8f, wd, rgba(1.f, 1.f, 1.f, std::min(0.9f, 0.95f * k) * op));
             }
-            if (!g_cfg.wsWiperDraw) continue;                          // the car's own blades are drawn by the game; the rest is for the plugin's blades
+            if (!g_cfg.wsWiperDraw && !g_wsManualDrive) continue;      // the car's own blades are drawn by the game; the rest is for the plugin's blades (and for a stroke made by hand)
             if (g_cfg.wsWiperBlur) {                                   // motion blur: a faint wedge behind the blade that fades out smoothly (slices, brightest at the blade)
                 float g = g_wsGhost[i][1]; const float span = std::max(-0.45f, std::min(0.45f, g - a)); g = a + span;     // never a huge wedge, e.g. when the wiper starts
                 if (std::fabs(span) >= 0.004f) {

@@ -71,6 +71,7 @@ void wsHuntReset();
 void wsHuntTick();
 // wipers (emulated sweep, see wsWiperUpdate)
 float g_wsBladeAng[2] = {0, 0}, g_wsBladePrev[2] = {0, 0}, g_wsWiperW = 0.f; bool g_wsBladeInit = false; DWORD g_wsWipeT0 = 0;
+wsr::ManualWiper g_wsManual; bool g_wsManualDrive = false;   // wiping by hand (WiperKey): g_wsManualDrive = the plugin's own blade is sweeping this frame, not the car's
 
 float wsRnd() { g_wsRng ^= g_wsRng << 13; g_wsRng ^= g_wsRng >> 17; g_wsRng ^= g_wsRng << 5; return (float)(g_wsRng & 0xFFFFFF) / 16777216.0f; }
 float wsRange(float a, float b) { return a + (b - a) * wsRnd(); }

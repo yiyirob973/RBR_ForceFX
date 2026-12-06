@@ -77,6 +77,32 @@ inline bool swept(const Seg& a, const Seg& b, float x, float y, float margin) {
     return false;
 }
 
+// ================================================================================================ wiping by hand
+// One key. Pressed while the blades rest it makes one stroke (up and back); pressed again while they move it keeps them wiping; pressed once more it stops
+// after the stroke in progress. Times are in seconds from any steady clock. phase() is 0 at rest and 1 at the top of the stroke, or -1 when it is idle.
+struct ManualWiper {
+    enum Mode { Idle, Single, Continuous } mode = Idle;
+    double t0 = 0.0;
+    bool active() const { return mode != Idle; }
+    void press(double now) {
+        if (mode == Idle) { mode = Single; t0 = now; }
+        else if (mode == Single) mode = Continuous;
+        else mode = Single;
+    }
+    void cancel() { mode = Idle; }
+    float phase(double now, float period) {
+        if (mode == Idle) return -1.f;
+        const double p = period > 0.05f ? (double)period : 0.05;
+        double e = now - t0;
+        if (e < 0.0) { t0 = now; e = 0.0; }
+        if (e >= p) {
+            if (mode == Continuous) { t0 += std::floor(e / p) * p; e = now - t0; }
+            else { mode = Idle; return -1.f; }
+        }
+        return 0.5f - 0.5f * std::cos(6.2831853f * (float)(e / p));
+    }
+};
+
 // ================================================================================================ finding a swinging blade
 // The car's wipers are an ordinary 3D model, so the plugin looks for the draw whose placement swings back and forth with a regular rhythm. ScanStat follows one
 // number (one element of an object's matrix) and measures that rhythm: the time between its reversals.

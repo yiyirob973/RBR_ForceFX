@@ -125,4 +125,27 @@ TEST(the_hunt_window_grows_while_nothing_swings_keeps_its_length_once_something_
     CHECK(near(huntWindowNext(12.f, true), 12.f)); CHECK(!huntKeepNumbers(12.f, true));
 }
 
+// ================================================================================================ wiping by hand
+TEST(one_tap_is_one_stroke_that_starts_and_ends_at_rest) {
+    ManualWiper m; CHECK(m.phase(10.0, 1.4f) < 0.f && !m.active());
+    m.press(10.0); CHECK(m.active() && near(m.phase(10.0, 1.4f), 0.f));
+    CHECK(near(m.phase(10.7, 1.4f), 1.f));                                  // the top of the stroke is half-way
+    CHECK(m.phase(10.2, 1.4f) > 0.f && m.phase(10.2, 1.4f) < 0.5f);
+    CHECK(m.phase(11.5, 1.4f) < 0.f && !m.active());                        // and then it is idle again
+}
+TEST(a_second_tap_while_it_moves_keeps_it_wiping_and_a_third_stops_it_after_the_stroke) {
+    ManualWiper m; m.press(0.0); (void)m.phase(0.3, 1.0f); m.press(0.3); CHECK(m.mode == ManualWiper::Continuous);
+    for (double t = 0.4; t < 10.0; t += 0.05) CHECK(m.phase(t, 1.0f) >= 0.f);   // many strokes without a gap
+    CHECK(m.phase(10.5, 1.0f) > 0.99f);                                          // (half-way through a stroke it is at the top)
+    m.press(10.6); CHECK(m.mode == ManualWiper::Single);                         // stop: finish this stroke
+    CHECK(m.phase(10.7, 1.0f) >= 0.f); CHECK(m.phase(11.2, 1.0f) < 0.f && !m.active());
+}
+TEST(a_stroke_never_jumps_and_a_clock_that_runs_backwards_does_not_break_it) {
+    ManualWiper m; m.press(5.0); float prev = m.phase(5.0, 1.4f);
+    for (double t = 5.0; t < 6.3; t += 1.0 / 60.0) { const float p = m.phase(t, 1.4f); if (p < 0.f) break; CHECK(std::fabs(p - prev) < 0.12f); prev = p; }
+    ManualWiper b; b.press(100.0); CHECK(b.phase(90.0, 1.4f) >= 0.f);
+    ManualWiper z; z.press(0.0); CHECK(z.phase(0.01, 0.f) >= 0.f);              // a nonsense period is clamped
+    z.cancel(); CHECK(!z.active() && z.phase(1.0, 1.4f) < 0.f);
+}
+
 int main() { return mini::RunAll(); }

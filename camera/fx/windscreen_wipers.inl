@@ -62,7 +62,7 @@ bool wsHuntDraw(uint32_t sig) {
             }
         }
     }
-    return (l0 || l1) && g_cfg.wsHideGameWipers;
+    return (l0 || l1) && (g_cfg.wsHideGameWipers || g_wsManualDrive);       // while the plugin's own blade sweeps by hand, the car's parked one is not drawn
 }
 // Reads the vertices of a locked wiper blade's draw call once, and measures the mesh: its long axis and how far it reaches (see wsl::measureExtent).
 // This replaces the guess in the ini (WiperAxis, WiperLenM). If the vertex buffer cannot be read, or the mesh does not look like a wiper,

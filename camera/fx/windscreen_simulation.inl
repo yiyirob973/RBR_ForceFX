@@ -141,9 +141,18 @@ void wsWiperUpdate() {
     const bool real = gwGet(gw);                                       // the game's own wiper object, while the hook is running: the real wipers, not a timed guess
     if (real) { wi[0] = gw[0].ok ? wsr::strokePhase(gw[0]) : 0.f; wi[1] = gw[1].ok ? wsr::strokePhase(gw[1]) : wi[0]; }
     g_wsWiperW = real ? 0.5f * (wi[0] + wi[1]) : w;
+    // Wiping by hand: the plugin's own blade sweeps while the car's wipers rest. If the car's wipers start moving (rain) they take over and the manual stroke ends.
+    g_wsManualDrive = false;
+    if (g_cfg.wsWipers && g_wsManual.active()) {
+        if (g_wsWiperW > 0.02f) g_wsManual.cancel();
+        else {
+            const float mp = g_wsManual.phase((double)GetTickCount() / 1000.0, std::max(0.3f, g_cfg.wsWiperPeriod));
+            if (mp >= 0.f) { wi[0] = wi[1] = mp; g_wsManualDrive = true; }
+        }
+    }
     for (int i = 0; i < 2; ++i) {
         float ang = (bl[i].a0 + (bl[i].a1 - bl[i].a0) * wi[i]) * 0.0174533f;
-        if (g_cfg.wsWiperSource && g_wsModelBlade[i].ok) {            // the real blade: follow its angle, kept continuous across +-180 degrees
+        if (g_cfg.wsWiperSource && g_wsModelBlade[i].ok && !g_wsManualDrive) {            // the real blade: follow its angle, kept continuous across +-180 degrees
             const float prev = g_wsBladeInit ? g_wsBladeAng[i] : g_wsModelBlade[i].ang, d = g_wsModelBlade[i].ang - prev;
             ang = prev + std::atan2(std::sin(d), std::cos(d));
         }
@@ -160,6 +169,13 @@ void wsWiperGhost(float dt) {                                          // laggin
         }
     }
 }
+// WiperKey (Ctrl + key): wipe by hand. Tap = one stroke, tap again while it moves = keep wiping, tap once more = stop after this stroke.
+void wsManualWiperPress() {
+    if (!g_cfg.wsWipers) { Logf("wipers: the key does nothing while Wipers=0"); return; }
+    if (g_wsWiperW > 0.02f && !g_wsManual.active()) { Logf("wipers: the car's own wipers are already moving"); return; }
+    g_wsManual.press((double)GetTickCount() / 1000.0);
+    Logf("wipers by hand: %s", g_wsManual.mode == wsr::ManualWiper::Continuous ? "keep wiping (press again to stop)" : (g_wsManual.mode == wsr::ManualWiper::Single ? "one stroke" : "stopped"));
+}
 void wsSyncWipers() { g_wsWipeT0 = GetTickCount(); g_wsBladeInit = false; Logf("wiper cycle synced to now (Ctrl+F7): the real wipers should be starting their upward stroke"); }
 
 // The wipers move what is on the glass, they never delete it (see Glass::wipe): water, snow and dirt in the way are pushed ahead of the rubber, a thin
@@ -171,7 +187,7 @@ void wsWipe(float W, float H) {
         // Where the rubber is now and where it was in the last frame, as two end points each. Whatever lies between those two positions was wiped,
         // so the real blade's length, the rake of the glass and the perspective are all already in the numbers.
         wsl::Seg cur{}, prev{}; bool have = false;
-        if (g_cfg.wsWiperSource && g_wsModelBlade[bi].ok) {
+        if (g_cfg.wsWiperSource && g_wsModelBlade[bi].ok && !g_wsManualDrive) {
             cur = g_wsModelBlade[bi].seg; prev = g_wsSegPrev[bi]; have = g_wsSegHave[bi];
             g_wsSegPrev[bi] = cur; g_wsSegHave[bi] = true;
         } else {                                                       // the emulated blade from the ini: a straight arm turning about its pivot

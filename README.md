@@ -39,7 +39,7 @@ If the output feels too strong, reduce **Total output** in the menu or lower `To
 
 **Camera movement** is off by default. Enable it in the menu or set `EnableCamera=1` in `ForceFX.ini`.
 
-**Windscreen effects** are experimental and off by default. Enable them in the menu or set `EnableWindscreen=1`. They may affect performance or stability.
+**Windscreen effects** are experimental and off by default. Enable them in the menu or set `EnableWindscreen=1`. They may affect performance or stability. You can wipe the screen by hand with **Ctrl+F6** (`WiperKey`): tap for one stroke, tap again while it moves to keep wiping, tap once more to stop. The car's own wipers take over when they start moving.
 
 ## Troubleshooting
 

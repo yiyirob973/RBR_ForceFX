@@ -114,7 +114,7 @@ bool ownForeground() {
     DWORD pid = 0; GetWindowThreadProcessId(w, &pid); return pid == GetCurrentProcessId();
 }
 void pollKeys() {
-    static bool prevT = false, prevR = false, prevW = false, prevS = false;
+    static bool prevT = false, prevR = false, prevW = false, prevS = false, prevM = false;
     const bool ctrl = !g_cfg.needCtrl || (GetAsyncKeyState(VK_CONTROL) & 0x8000);
     const bool fg = ownForeground();
     const bool dT = fg && ctrl && g_cfg.toggleKey && (GetAsyncKeyState(g_cfg.toggleKey) & 0x8000);
@@ -125,7 +125,9 @@ void pollKeys() {
     if (dW && !prevW) { g_wsOn = !g_wsOn.load(); Logf("windscreen fx %s (hot key)", g_wsOn ? "ON" : "OFF"); }
     const bool dS = fg && ctrl && g_cfg.wsWiperSyncKey && (GetAsyncKeyState(g_cfg.wsWiperSyncKey) & 0x8000);
     if (dS && !prevS) wsSyncWipers();
-    prevT = dT; prevR = dR; prevW = dW; prevS = dS;
+    const bool dM = fg && ctrl && g_cfg.wsWiperKey && (GetAsyncKeyState(g_cfg.wsWiperKey) & 0x8000);
+    if (dM && !prevM && g_wsOn.load()) wsManualWiperPress();
+    prevT = dT; prevR = dR; prevW = dW; prevS = dS; prevM = dM;
 }
 
 std::atomic<long> g_frames{0};
