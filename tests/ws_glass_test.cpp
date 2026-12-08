@@ -79,15 +79,30 @@ TEST(a_dry_clod_is_smeared_by_repeated_wipes_into_a_streak_not_erased) {
     double inClod = 0; for (const Body& b : g.bodies) inClod += b.d; CHECK(inClod < clod0 * 0.9);   // ... but it is spread out: the clod is smaller
     CHECK(g.dirtMax() > 0.f);                                                                 // and the haze holds some
 }
-TEST(a_wet_clod_is_pushed_more_often_than_a_dry_one) {
-    int wetPushed = 0, dryPushed = 0;
-    for (int t = 0; t < 40; ++t) {
-        Glass a = dry(), b = dry(); a.rng.s = b.rng.s = 7u + t; a.bodies.push_back(mud(0.33f, 0.5f, 0.008f, 1.f)); b.bodies.push_back(mud(0.33f, 0.5f, 0.008f, 0.f));
-        a.wipe(kSweep); b.wipe(kSweep);
-        if (!a.bodies.empty() && a.bodies[0].x > 0.34f) ++wetPushed;
-        if (!b.bodies.empty() && b.bodies[0].x > 0.34f) ++dryPushed;
-    }
-    CHECK(wetPushed > dryPushed);
+TEST(a_wet_clod_is_carried_further_than_a_dry_one_and_neither_is_skipped) {
+    Glass a = dry(), b = dry(); a.bodies.push_back(mud(0.33f, 0.5f, 0.008f, 1.f)); b.bodies.push_back(mud(0.33f, 0.5f, 0.008f, 0.f));
+    a.wipe(kSweep); b.wipe(kSweep);
+    CHECK(a.bodies[0].x > 0.33f && b.bodies[0].x > 0.33f);                                    // both go with the blade ...
+    CHECK(a.bodies[0].x > b.bodies[0].x);                                                      // ... the wet one further
+}
+TEST(a_dragged_clod_leaves_a_streak_behind_it_and_keeps_part_of_itself) {
+    Glass g = dry(); g.bodies.push_back(mud(0.33f, 0.5f, 0.012f, 0.f)); const double d0 = g.dirtVolume(), clod0 = g.bodies[0].d;
+    for (int k = 0; k < 20; ++k) { const float x0 = 0.30f + 0.01f * k; g.wipe(Sweep{Seg{x0, 0.8f, x0, 0.2f}, Seg{x0 + 0.01f, 0.8f, x0 + 0.01f, 0.2f}}); }
+    CHECK(rel(g.dirtVolume(), d0, 1e-3));                                                      // nothing lost
+    CHECK(g.bodies[0].d > 0.f && g.bodies[0].d < clod0 * 0.8);                                 // the clod thinned out but is still there
+    int cells = 0; for (float v : g.dirt) cells += v > 0.02f ? 1 : 0; CHECK(cells >= 8);        // and the track is a line of haze, not a dot
+}
+TEST(nothing_under_the_blade_is_skipped_in_a_single_pass) {
+    int skipped = 0;
+    for (int t = 0; t < 60; ++t) { Glass g = dry(); g.rng.s = 11u + t; const float x = 0.31f + 0.0007f * t; g.bodies.push_back(t % 2 ? mud(x, 0.5f, 0.008f, 0.f) : water(x, 0.5f, 0.004f)); const float x0 = g.bodies[0].x;
+        for (int k = 0; k < 10; ++k) { const float a = 0.30f + 0.008f * k; g.wipe(Sweep{Seg{a, 0.8f, a, 0.2f}, Seg{a + 0.008f, 0.8f, a + 0.008f, 0.2f}}); }
+        if (g.bodies.empty() || g.bodies[0].x <= x0 + 1e-4f) ++skipped; }
+    CHECK(skipped == 0);
+}
+TEST(the_glass_remembers_which_cells_a_blade_has_passed_over) {
+    Glass g = dry(); CHECK(g.sweptShare() == 0.f);
+    for (int k = 0; k < 20; ++k) { const float a = 0.2f + 0.01f * k; g.wipe(Sweep{Seg{a, 0.9f, a, 0.1f}, Seg{a + 0.01f, 0.9f, a + 0.01f, 0.1f}}); }
+    CHECK(g.sweptShare() > 0.05f && g.sweptShare() < 0.5f); g.clear(); CHECK(g.sweptShare() == 0.f);
 }
 TEST(a_wipe_with_no_blade_motion_or_garbage_numbers_changes_nothing) {
     Glass g = dry(); g.bodies.push_back(water(0.33f, 0.5f, 0.006f)); const double w0 = g.waterVolume();

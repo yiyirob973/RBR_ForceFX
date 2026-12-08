@@ -387,7 +387,8 @@ void wsStep(float dt, float W, float H) {
              (int)g_wsGlass.bodies.size(), g_wsGlass.runners(), g_wsGlass.filmMax(), g_wsGlass.dirtMax(), g_wsGlass.waterVolume(), g_wsGlass.snowVolume(), g_wsGlass.dirtVolume(), g_wsGlass.drained,
              spd, env.surge, env.sway, env.shock, realW ? "yes" : "no", realW ? (gwr[0].ok ? "" : " (blade A not valid)") : " (timed emulation)",
              g_wsModelBlade[0].ok ? "from the car's mesh" : "emulated (ini geometry)", g_wsModelBlade[1].ok ? "from the car's mesh" : (g_cfg.wsW2Len > 0.f ? "emulated (ini geometry)" : "off"),
-             (unsigned)g_wsGlass.sweeps, (unsigned)g_wsGlass.pushedN, (unsigned)g_wsGlass.smearedN);
+             (unsigned)g_wsGlass.sweeps, (unsigned)g_wsGlass.pushedN, (unsigned)g_wsGlass.smearedN,
+             100.f * g_wsGlass.sweptShare(0.f, 0.333f), 100.f * g_wsGlass.sweptShare(0.333f, 0.667f), 100.f * g_wsGlass.sweptShare(0.667f, 1.f));
         const WsPerf& pf = g_wsPerf;
         Logf("windscreen cpu: glass step avg %.3f ms max %.3f ms (%d frames) | whole windscreen frame incl. draw calls avg %.3f ms max %.3f ms (%d frames) | %.1f%% of a 60 Hz frame on average",
              pf.simN ? pf.simSum / pf.simN : 0.0, pf.simMax, pf.simN, pf.frameN ? pf.frameSum / pf.frameN : 0.0, pf.frameMax, pf.frameN, pf.frameN ? 100.0 * (pf.frameSum / pf.frameN) / 16.67 : 0.0);

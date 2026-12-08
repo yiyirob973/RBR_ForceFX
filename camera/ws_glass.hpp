@@ -87,7 +87,9 @@ struct Cfg {
     float dirtFade = 0.004f;           // per second: the haze fades a little by itself (a clean stretch of glass stays clean)
     float bladeHalf = 0.006f;          // half the thickness of the rubber (glass heights): things this close to its path are under it too
     float rainWash = 0.03f;            // per second at full rain: how fast rain washes dirt off the glass
-    float dirtCarry = 0.30f;           // share of the dirt haze a blade carries along (the rest is smeared where it was)
+    float dirtCarry = 0.50f;           // share of the dirt haze a blade carries along (the rest is smeared where it was)
+    float streakWet = 1.2f;            // dirt a dragged clod leaves in its track: share lost per glass height travelled, wet mud ...
+    float streakDry = 3.4f;            // ... and dry crust (it crumbles and smears off much faster)
     int maxBodies = 900;
 };
 
@@ -102,6 +104,7 @@ public:
     Rng rng;
     double drained = 0.0;              // water that ran off the bottom edge (volume), for the tests and the log
     float moved = 0.f;                 // volume the wipers have moved since the renderer last took this (it draws the bow wave from it)
+    uint8_t swept[kGX * kGY] = {};     // cells a blade has passed over since the glass was last cleaned (the log reports the share, so unwiped zones show up)
     uint32_t sweeps = 0, pushedN = 0, smearedN = 0;   // diagnostics: wipe() calls, bodies pushed ahead of the rubber, bodies the rubber only smeared (the log reports them)
 
     // ---------------------------------------------------------------- accounting (volumes)
@@ -114,6 +117,11 @@ public:
     float filmMax() const { float m = 0.f; for (float f : film) m = std::max(m, f); return m; }
     float dirtMax() const { float m = 0.f; for (float f : dirt) m = std::max(m, f); return m; }
     int runners() const { int n = 0; for (const Body& b : bodies) n += b.running ? 1 : 0; return n; }
+    float sweptShare(float y0 = 0.f, float y1 = 1.f) const {          // share of the cells between two heights (0 top .. 1 bottom) that a blade has passed over
+        const int j0 = std::max(0, (int)std::floor(y0 * kGY)), j1 = std::min(kGY, (int)std::ceil(y1 * kGY)); int n = 0, t = 0;
+        for (int j = j0; j < j1; ++j) for (int i = 0; i < kGX; ++i) { ++t; n += swept[j * kGX + i] ? 1 : 0; }
+        return t ? (float)n / (float)t : 0.f;
+    }
     float filmAt(float x, float y) const { const int i = (int)std::floor(x * kGX), j = (int)std::floor(y * kGY); return (i < 0 || j < 0 || i >= kGX || j >= kGY) ? 0.f : film[j * kGX + i]; }
     float dirtAt(float x, float y) const { const int i = (int)std::floor(x * kGX), j = (int)std::floor(y * kGY); return (i < 0 || j < 0 || i >= kGX || j >= kGY) ? 0.f : dirt[j * kGX + i]; }
 
@@ -124,7 +132,7 @@ public:
         bodies.erase(std::remove_if(bodies.begin(), bodies.end(), [](const Body& b) { return b.vol() < 1e-13f; }), bodies.end());
         std::fill(dirt, dirt + kGX * kGY, 0.f);
     }
-    void clear() { idxValid_ = false; fresh_.clear(); bodies.clear(); std::fill(film, film + kGX * kGY, 0.f); std::fill(dirt, dirt + kGX * kGY, 0.f); std::fill(dirtTint, dirtTint + kGX * kGY, 0.f); drained = 0.0; }
+    void clear() { idxValid_ = false; fresh_.clear(); bodies.clear(); std::fill(film, film + kGX * kGY, 0.f); std::fill(dirt, dirt + kGX * kGY, 0.f); std::fill(dirtTint, dirtTint + kGX * kGY, 0.f); std::fill(swept, swept + kGX * kGY, (uint8_t)0); drained = 0.0; }
     // Next stage of the same rally: the water has dried and the snow gone, the dirt is still there.
     void clearWater() {
         idxValid_ = false;
@@ -411,7 +419,7 @@ private:
                 Body b; b.x = ((float)i + rng.range(0.2f, 0.8f)) / kGX; b.y = ((float)j + rng.range(0.2f, 0.8f)) / kGY; b.d = excess * cellArea() * kDirtT; b.tint = dirtTint[j * kGX + i];
                 b.age = 1.f;
                 if ((int)bodies.size() < cfg.maxBodies) { b.rot = rng.range(0.f, 6.2832f); b.asp = rng.range(0.8f, 1.3f); b.var = (int)(rng.next() * 4.f) & 3; bodies.push_back(b); }
-                else dd = std::min(1.f, dd + excess);
+                else dd += excess;                                                  // no room for another clod: the cell just holds it (it draws as fully covered)
             }
         }
     }
@@ -435,20 +443,34 @@ public:
             if (!sw.hit(b.x * aspect, b.y, r + cfg.bladeHalf, dx, dy)) continue;
             const float len = std::hypot(dx, dy), ux = dx / len, uy = dy / len;
             const float vf = b.wetFrac(), size = r / cfg.rStick;
-            // how likely it is pushed: water runs ahead of the blade; a big pool or a dry crust is more likely to slip under or smear
-            float pPush = 0.94f - 0.18f * sat((size - 1.6f) / 2.f, 0.f, 1.f);
+            // How well the rubber takes it along. Nothing under the blade is ever skipped: water goes almost entirely with it (a big pool lets some slip under),
+            // wet mud follows well, dry crust is dragged only part of the way and crumbles into a streak behind it.
             const float df = b.vol() > 0.f ? b.d / b.vol() : 0.f;
-            if (df > 0.5f) pPush = 0.30f + 0.65f * vf;
-            if (rng.next() > pPush) {                                      // it stays: the rubber smears part of it into a thin film or a dirt streak
-                const float smear = df > 0.5f ? 0.45f : 0.08f;
-                smearBody(b, smear, ux, uy); ++smearedN;
-                continue;
-            }
-            moved += b.vol(); ++pushedN;
-            b.x += (dx + ux * r * 1.15f) / aspect; b.y += dy + uy * r * 1.15f;      // pushed, and rides a little ahead of the rubber
+            float take = 0.97f - 0.20f * sat((size - 1.6f) / 2.f, 0.f, 1.f);
+            if (df > 0.5f) take = 0.55f + 0.40f * vf;
+            if (take < 0.9f) ++smearedN; else ++pushedN;
+            const float len2 = std::hypot(dx, dy), step = take * (len2 + 1.15f * r);       // how far it is carried this step (glass heights)
+            const float ox = b.x, oy = b.y;
+            moved += b.vol() * take;
+            b.x += take * (dx + ux * r * 1.15f) / aspect; b.y += take * (dy + uy * r * 1.15f);      // carried, and rides a little ahead of the rubber
             b.vx = b.vy = 0.f; b.running = false;
             if (b.w > 0.f && size > 0.5f) {                                // a little of the water is left behind as a thin film
                 const float left = b.w * 0.015f; b.w -= left; addFilmVolume(b.x - ux * r * 1.5f / aspect, b.y - uy * r * 1.5f, left, 1.5f);
+            }
+            if (b.d > 0.f && df > 0.15f) {                                 // dirt it drags leaves a streak along the whole way, thinner the further it goes (it never runs out: the clod keeps the rest)
+                const float k = cfg.streakWet + (cfg.streakDry - cfg.streakWet) * (1.f - vf);
+                const float lose = b.d * (1.f - std::exp(-k * step));
+                if (lose > 0.f) {
+                    b.d -= lose;
+                    const float pathLen = std::hypot((b.x - ox) * aspect, b.y - oy), cellLen = 0.7f * aspect / (float)kGX;
+                    const int n = std::max(1, std::min(12, (int)std::ceil(pathLen / cellLen)));
+                    for (int q = 0; q < n; ++q) {
+                        const float f = ((float)q + 0.5f) / (float)n, px = ox + (b.x - ox) * f, py = oy + (b.y - oy) * f;
+                        const int ci = std::max(0, std::min(kGX - 1, (int)(px * kGX))), cj = std::max(0, std::min(kGY - 1, (int)(py * kGY)));
+                        if (dirt[cj * kGX + ci] > 0.6f) { b.d += lose / (float)n; continue; }                // the glass is already thick with it here: the clod keeps this share
+                        addDirtVolume(px, py, lose / (float)n, b.tint, 1.3f);
+                    }
+                }
             }
         }
         // keep what was pushed outside the glass at the edge, and let water that reached the bottom edge run off
@@ -465,16 +487,6 @@ public:
     }
 
 private:
-    // Part of a body is smeared out where it is: water into the film, dirt into a streak along the way the blade went.
-    void smearBody(Body& b, float share, float ux, float uy) {
-        const float r = b.r();
-        if (b.w > 0.f) { const float t = b.w * share * 0.5f; b.w -= t; addFilmVolume(b.x, b.y, t, 2.f); }
-        if (b.d > 0.f) {
-            const float t = b.d * share; b.d -= t;
-            for (int k = 0; k < 3; ++k) addDirtVolume(b.x + ux * r * (0.5f + (float)k) / aspect, b.y + uy * r * (0.5f + (float)k), t / 3.f, b.tint, 1.6f);
-        }
-    }
-
     void wipeGrid(float* g, float* tintGrid, const Sweep& sw, float stay) {
         const size_t cells = (size_t)kGX * kGY;
         gridAdd_.assign(cells, 0.f); gridAddT_.assign(tintGrid ? cells : 0, 0.f);
@@ -486,9 +498,12 @@ private:
         const int i0 = std::max(0, (int)std::floor(bx0 / cw)), i1 = std::min(kGX - 1, (int)std::floor(bx1 / cw)), j0 = std::max(0, (int)std::floor(by0 / ch)), j1 = std::min(kGY - 1, (int)std::floor(by1 / ch));
         for (int j = j0; j <= j1; ++j) for (int i = i0; i <= i1; ++i) {
             float& c = g[j * kGX + i];
-            if (c <= 1e-6f) continue;
+            const bool full = c > 1e-6f;
+            if (!full && (g != film || swept[j * kGX + i])) continue;       // empty cell: only the film pass still notes that a blade went over it
             float dx = 0.f, dy = 0.f;
             if (!sw.hit(((float)i + 0.5f) * cw, ((float)j + 0.5f) * ch, cr, dx, dy)) continue;
+            if (g == film) swept[j * kGX + i] = 1;
+            if (!full) continue;
             const float len = std::hypot(dx, dy), ux = dx / len, uy = dy / len;
             const float carry = c * (1.f - stay);
             if (carry <= 0.f) continue;
