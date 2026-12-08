@@ -71,6 +71,7 @@ void wsHuntReset();
 void wsHuntTick();
 // wipers (emulated sweep, see wsWiperUpdate)
 float g_wsBladeAng[2] = {0, 0}, g_wsBladePrev[2] = {0, 0}, g_wsWiperW = 0.f; bool g_wsBladeInit = false; DWORD g_wsWipeT0 = 0;
+wsr::ManualWiper g_wsManual; bool g_wsManualDrive = false;   // wiping by hand (WiperKey): g_wsManualDrive = the plugin's own blade is sweeping this frame, not the car's
 
 float wsRnd() { g_wsRng ^= g_wsRng << 13; g_wsRng ^= g_wsRng >> 17; g_wsRng ^= g_wsRng << 5; return (float)(g_wsRng & 0xFFFFFF) / 16777216.0f; }
 float wsRange(float a, float b) { return a + (b - a) * wsRnd(); }
@@ -94,7 +95,13 @@ float wsFbm(float x, float y, int seed, int oct) {
 // Glass coverage grids (viewport fractions): film = water haze from rain / snow impacts, dirt = mud haze. They blur the view behind the glass in proportion,
 // fill up while it rains, and the wipers clear them (dirt only partly, so it smears).
 constexpr int kGX = 80, kGY = 45;
-float g_wsFilm[kGX * kGY], g_wsDirt[kGX * kGY];
+static_assert(kGX == wsg::kGX && kGY == wsg::kGY, "the renderer's grids and the glass layer must be the same size");
+// CPU time the windscreen takes, for the log (every ten seconds): the glass step alone, and the whole frame's windscreen work (step plus building and submitting the draw calls).
+struct WsPerf { double simSum = 0, simMax = 0, frameSum = 0, frameMax = 0; int simN = 0, frameN = 0; } g_wsPerf;
+double wsMsSince(const LARGE_INTEGER& a) { LARGE_INTEGER b; QueryPerformanceCounter(&b); return g_qf.QuadPart > 0 ? (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)g_qf.QuadPart : 0.0; }
+wsg::Glass g_wsGlass;                                           // THE state of the windscreen: water, snow and dirt (see ws_glass.hpp)
+float (&g_wsFilm)[kGX * kGY] = g_wsGlass.film;                 // the grids the renderer reads are the glass layer's own
+float (&g_wsDirt)[kGX * kGY] = g_wsGlass.dirt;
 float g_wsBow[2] = {0.f, 0.f}, g_wsGhost[2][2] = {{0.f, 0.f}, {0.f, 0.f}};      // wiper: water ridge pushed ahead of each blade, motion-blur ghost angles
 void wsGridAdd(float* g, float x, float y, float rc, float amount) {
     const float cx = x * (float)kGX - 0.5f, cy = y * (float)kGY - 0.5f;
@@ -128,6 +135,9 @@ WsGameWeather g_wsGW;                                              // refreshed 
 
 // ---- what the tyres are on (from the surface scan), and what that means for the glass ----
 ffx::MaterialTable g_wsMat;                                        // material id -> class / wetness / looseness
+wsl::Ground g_wsGroundW[4];                                        // the ground under each tyre alone (FL, FR, RL, RR), smoothed the same way: what each tyre can throw
+float       g_wsThrowAcc[2][4] = {};                               // clods and fine debris that spinning tyres owe the glass, per tyre
+void wsResetThrow() { for (auto& r : g_wsThrowAcc) for (float& v : r) v = 0.f; for (wsl::Ground& g : g_wsGroundW) g = wsl::Ground(); }
 wsl::Ground g_wsGround;                                            // smoothed over about half a second so one tyre touching a verge does not flip the glass
 wsl::Rgb    g_wsDirtCol{0.52f, 0.40f, 0.28f};                      // colour of the haze on the glass: drifts towards whatever is landing on it
 int         g_wsGroundIds[4] = {-1, -1, -1, -1}; DWORD g_wsGroundTick = 0, g_wsGroundGood = 0; bool g_wsGroundSeen = false;

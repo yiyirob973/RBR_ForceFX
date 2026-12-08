@@ -61,11 +61,18 @@ struct Spot {
 // pan is -1 (left) .. 1 (right), gain a level scale for how far and how thick the thing it hit is, itdMs the extra delay of the far ear
 // (positive: the right ear hears it later). Pure function, tested in cabin_test.cpp.
 struct StonePick { Spot spot; float pan = 0.0f, gain = 1.0f, itdMs = 0.0f; };
-inline StonePick PickStoneSpot(int wheel, double r1, double r2, double r3) {
+// size (0..1, 0.5 = no preference): grit pings off the arch and the glass, a big stone thumps the floor and the sills.
+inline StonePick PickStoneSpot(int wheel, double r1, double r2, double r3, double size = 0.5) {
     wheel = wheel < 0 ? 0 : (wheel > 3 ? 3 : wheel);
     const bool front = wheel < 2; const double side = (wheel % 2 == 0) ? -1.0 : 1.0;
     // the chance of each place, summing to 1: Arch, Floor, Sill, Rear, Glass
-    const double p[5] = {front ? 0.40 : 0.34, front ? 0.28 : 0.24, front ? 0.12 : 0.10, front ? 0.14 : 0.28, front ? 0.06 : 0.04};
+    double p[5] = {front ? 0.40 : 0.34, front ? 0.28 : 0.24, front ? 0.12 : 0.10, front ? 0.14 : 0.28, front ? 0.06 : 0.04};
+    {
+        const double s = (size < 0.0 ? 0.0 : (size > 1.0 ? 1.0 : size)) - 0.5;          // -0.5 .. 0.5
+        p[0] *= 1.0 - 0.8 * s; p[1] *= 1.0 + 1.2 * s; p[2] *= 1.0 + 1.0 * s; p[4] *= std::max(0.0, 1.0 - 1.6 * s);
+        const double sum = p[0] + p[1] + p[2] + p[3] + p[4];
+        for (double& x : p) x /= sum;
+    }
     int k = 0; double acc = p[0]; while (k < 4 && r1 > acc) acc += p[++k];
     StonePick o; const double j = r2 - 0.5;                                          // -0.5 .. 0.5
     switch (k) {

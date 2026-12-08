@@ -12,6 +12,7 @@
         Surfaces\Skid\<skid file>                    <surface>_squeal (the file Effects.ini names, e.g. skidtarmac)
         Surfaces\Skid\<other file>                   <surface>_slide  (RBR's second skid sound: tarm, gravel, snow)
         Impact\Grus\*                                debris_stone_1, _2 ...
+        Impact\Ranged\*                              debris_ranged_1, _2 ... (more flying stones)
         Impact\Medium\*                              debris_impact_1, _2 ...
         Impact\Heavy\*                               debris_landing_1, _2 ...
         Impact\Soft, SoftMet, Addon, Branch, Shatter  crash_light, crash_metal, crash_crumple, crash_branch, crash_glass (crashes)
@@ -71,6 +72,7 @@ $surfaceFiles = [ordered]@{
 # Sets of variants: ForceFX name -> folder under Audio. Every .wav in it is copied as <name>_1, <name>_2 ...
 $variantSets = @(
     @{ Name = 'debris_stone';   Folder = 'Impact\Grus' },
+    @{ Name = 'debris_ranged';  Folder = 'Impact\Ranged' },
     @{ Name = 'debris_impact';  Folder = 'Impact\Medium' },
     @{ Name = 'debris_landing'; Folder = 'Impact\Heavy' },
     @{ Name = 'crash_light';    Folder = 'Impact\Soft' },

@@ -422,4 +422,44 @@ TEST(a_hit_on_one_side_reaches_that_ear_first) {
     CHECK(centre.first == centre.second);
 }
 
+// ---------------------------------------------------------------------------------------------------- water splashes come through the air
+// A splash is water on the arches and floor, not a hit on the structure: in the cabin it is muffled like the tyre noise instead of ringing like a stone.
+static std::vector<float> renderShot(bool airborne, float inside) {
+    Mixer m; m.master = 1.0f; m.total = 1.0f; m.cabin.configure(true); m.cabin.setInside(inside);
+    float buf[1024]; for (int b = 0; b < 100; ++b) m.read(buf, 512);               // let the view settle
+    const std::vector<float> c = stoneClick();
+    m.playOneShot(&c, 0.8f, 0.8f, 1.0f, cabin::Spot(), 0.0f, nullptr, airborne);
+    std::vector<float> out; for (int b = 0; b < 20; ++b) { m.read(buf, 512); out.insert(out.end(), buf, buf + 1024); }
+    return out;
+}
+static double brightShare(const std::vector<float>& d) {                           // energy of the sample-to-sample change over the energy: high = bright
+    double e = 0, de = 0; for (size_t i = 2; i < d.size(); ++i) { e += (double)d[i] * d[i]; const double x = (double)d[i] - d[i - 2]; de += x * x; }
+    return e > 1e-12 ? de / e : 0.0;
+}
+TEST(an_airborne_shot_is_muffled_in_the_cabin_more_than_a_structure_hit) {
+    const std::vector<float> air = renderShot(true, 1.0f), hit = renderShot(false, 1.0f);
+    CHECK(brightShare(air) < 0.6 * brightShare(hit));
+    double e = 0; for (float f : air) e += (double)f * f; CHECK(e > 1e-6);          // still heard
+}
+TEST(outside_the_car_an_airborne_shot_and_a_structure_hit_sound_the_same) {
+    const std::vector<float> a = renderShot(true, 0.0f), b = renderShot(false, 0.0f);
+    CHECK(a.size() == b.size()); double d = 0, e = 0; for (size_t i = 0; i < a.size(); ++i) { d += std::fabs((double)a[i] - b[i]); e += std::fabs((double)b[i]); }
+    CHECK(e > 0.0 && d < 0.02 * e);
+}
+TEST(an_airborne_shot_finishes_and_is_removed_and_never_makes_nan) {
+    Mixer m; m.master = 1.0f; m.total = 1.0f; m.cabin.configure(true); m.cabin.setInside(1.0f);
+    const std::vector<float> loud(4000, 1.0f); float buf[1024];
+    for (int k = 0; k < 40; ++k) m.playOneShot(&loud, 3.0f, 3.0f, 1.0f, cabin::Spot(), 0.0f, nullptr, true);
+    for (int b = 0; b < 60; ++b) { m.read(buf, 512); for (float f : buf) { CHECK(std::isfinite(f)); CHECK(std::fabs(f) <= 1.0f); } }
+    CHECK(m.activeShots() == 0);
+}
+TEST(airborne_and_structure_shots_can_play_together) {
+    Mixer m; m.master = 1.0f; m.total = 1.0f; m.cabin.configure(true); m.cabin.setInside(1.0f);
+    const std::vector<float> c = stoneClick(); float buf[1024], pk = 0;
+    m.playOneShot(&c, 0.8f, 0.8f, 1.0f, cabin::Spot(), 0.0f, nullptr, true); m.playOneShot(&c, 0.8f, 0.8f, 1.0f);
+    CHECK(m.activeShots() == 2);
+    for (int b = 0; b < 20; ++b) { m.read(buf, 512); for (float f : buf) pk = std::max(pk, std::fabs(f)); }
+    CHECK(pk > 0.1f); CHECK(m.activeShots() == 0);
+}
+
 int main() { return mini::RunAll(); }

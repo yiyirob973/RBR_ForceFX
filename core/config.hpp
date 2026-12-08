@@ -37,7 +37,7 @@ struct Config {
     int   fxWindscreen = 0;          // rain, snow and mud on the windscreen; off by default. Its hooks are installed at startup, so switching it on needs a restart
 
     // per-layer ceilings (DirectInput units 0..10000), a combined ceiling, and one live level (userGain)
-    int   engineMaxMag = 1200, roadMaxMag = 500, brakeMaxMag = 2000;
+    int   engineMaxMag = 1200, roadMaxMag = 500, brakeMaxMag = 700;
     int   totalMaxMag = 4000;        // all layers together are scaled down to this (never above kHardTotalMax)
     float priorityDuck = 0.85f;      // 0..1: how far lower layers back off while a higher one is active (landing > road > engine)
     float sustainedLimit = 0.10f;    // thermal derate: long-term mean-square level (0.10 is roughly 32% RMS)
@@ -99,7 +99,7 @@ struct Config {
     int   keyModifier = 0;           // 0 = no modifier (0x11 = Ctrl)
     int   gainBeep = 1;
 
-    int         autoConnect = 0;
+    int         autoConnect = 1;
     std::string wheel;               // name of the wheel to use, saved by the menu
 };
 

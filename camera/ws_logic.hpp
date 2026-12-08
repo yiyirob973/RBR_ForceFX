@@ -99,6 +99,31 @@ inline Ground groundFromIds(const int ids[4], const ffx::MaterialTable& tab, con
     return g;
 }
 
+// ================================================================================================ what the tyres throw
+// Debris follows the tyres, not just the speed: a tyre that spins, slides or locks up on loose ground digs and flicks it, standing still or not.
+// Rolling at speed (the old model, in the simulation) stays as it was; this is the extra that wheelspin, slides and lock-ups add.
+// Rates are per second at full slip on fully loose ground, per tyre. Clods are the big splats, fine is grit, dust and spray.
+constexpr float kClodPerSec = 3.0f, kFinePerSec = 18.0f;
+constexpr float kFrontReach = 1.0f, kRearReach = 0.6f;     // the front tyres are the ones next to the glass; the rear ones throw over the car
+constexpr float kDryChunks = 0.4f;                         // dry loose ground still throws chips and clumps, not only dust: at least this share of a wet clod rate
+inline float cleanUnit(float v) { return (std::isfinite(v) && v > 0.f) ? (v > 1.f ? 1.f : v) : 0.f; }   // NaN and negative -> 0, above 1 -> 1
+// How hard a tyre is digging: spin counts fully, a slide and a lock-up (a locked tyre ploughs the surface) a little less. 0..1.6.
+inline float slipPower(float spin, float slide, float lock) { return std::min(1.6f, cleanUnit(spin) + 0.6f * cleanUnit(slide) + 0.5f * cleanUnit(lock)); }
+struct TyreThrow { float clod[4]; float fine[4]; };        // per second, for FL, FR, RL, RR
+// g: the ground under each tyre alone (groundFromIds with that tyre's id four times); spin / slide / lock: 0..1 per tyre from the telemetry.
+inline TyreThrow tyreThrow(const Ground g[4], const float spin[4], const float slide[4], const float lock[4]) {
+    TyreThrow t{};
+    for (int w = 0; w < 4; ++w) {
+        if (!g[w].ok) continue;
+        const float slip = slipPower(spin[w], slide[w], lock[w]), reach = w < 2 ? kFrontReach : kRearReach;
+        const float loose = cleanUnit(g[w].loose), mud = std::isfinite(g[w].mudMul) && g[w].mudMul > 0.f ? std::min(g[w].mudMul, 1.5f) : 0.f;
+        const float fineSrc = std::max(loose, std::max(cleanUnit(g[w].spray), cleanUnit(g[w].dust)));
+        t.clod[w] = kClodPerSec * std::pow(loose, 1.3f) * std::max(mud, kDryChunks) * slip * reach;
+        t.fine[w] = kFinePerSec * std::pow(fineSrc, 1.1f) * slip * reach;
+    }
+    return t;
+}
+
 // Picks one kind out of a set of shares with u in 0..1. Returns 'fallback' when the shares are all zero.
 inline int pickTint(const float shares[kTints], float u, int fallback) {
     float s = 0.f; for (int t = 0; t < kTints; ++t) s += shares[t];

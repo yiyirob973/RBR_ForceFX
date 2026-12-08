@@ -3,7 +3,11 @@
 // Draw once per frame, from whichever hook point is selected. The stamp check stops a stale flag from drawing over menus.
 void wsDrawFrom(int point, void* dev) {
     if (g_cfg.wsDrawAt != point || !g_wsArmed || !dev || g_wsLastDrawn == g_wsFrameNo || (GetTickCount() - g_wsStamp) >= 100) return;
-    if (wsDraw((IDirect3DDevice9*)dev)) g_wsLastDrawn = g_wsFrameNo;
+    LARGE_INTEGER perfT0; QueryPerformanceCounter(&perfT0);
+    if (wsDraw((IDirect3DDevice9*)dev)) {
+        g_wsLastDrawn = g_wsFrameNo;
+        const double ms = wsMsSince(perfT0); g_wsPerf.frameSum += ms; g_wsPerf.frameMax = std::max(g_wsPerf.frameMax, ms); ++g_wsPerf.frameN;       // the whole windscreen frame: step, building the lists and submitting the draw calls
+    }
 }
 HRESULT __stdcall hkEndScene(void* dev) { wsDrawFrom(0, dev); return g_origEndScene(dev); }          // DrawAt=0: end of frame (over the HUD)
 HRESULT __stdcall hkReset(void* dev, void* pp) { wsReleaseDeviceObjects(); return g_origReset(dev, pp); }
@@ -110,7 +114,7 @@ bool ownForeground() {
     DWORD pid = 0; GetWindowThreadProcessId(w, &pid); return pid == GetCurrentProcessId();
 }
 void pollKeys() {
-    static bool prevT = false, prevR = false, prevW = false, prevS = false;
+    static bool prevT = false, prevR = false, prevW = false, prevS = false, prevM = false;
     const bool ctrl = !g_cfg.needCtrl || (GetAsyncKeyState(VK_CONTROL) & 0x8000);
     const bool fg = ownForeground();
     const bool dT = fg && ctrl && g_cfg.toggleKey && (GetAsyncKeyState(g_cfg.toggleKey) & 0x8000);
@@ -121,7 +125,9 @@ void pollKeys() {
     if (dW && !prevW) { g_wsOn = !g_wsOn.load(); Logf("windscreen fx %s (hot key)", g_wsOn ? "ON" : "OFF"); }
     const bool dS = fg && ctrl && g_cfg.wsWiperSyncKey && (GetAsyncKeyState(g_cfg.wsWiperSyncKey) & 0x8000);
     if (dS && !prevS) wsSyncWipers();
-    prevT = dT; prevR = dR; prevW = dW; prevS = dS;
+    const bool dM = fg && ctrl && g_cfg.wsWiperKey && (GetAsyncKeyState(g_cfg.wsWiperKey) & 0x8000);
+    if (dM && !prevM && g_wsOn.load()) wsManualWiperPress();
+    prevT = dT; prevR = dR; prevW = dW; prevS = dS; prevM = dM;
 }
 
 std::atomic<long> g_frames{0};

@@ -57,14 +57,18 @@ bool wsDraw(IDirect3DDevice9* d) {
         emit(v, px, py, col, 0.f, 0.f, 1.f, 1.f);
     };
     const float refK = g_cfg.wsRefractK;
+    constexpr float kLensLookUp = 0.22f;                               // how far up (as a share of the screen height) a small drop looks
     auto emitRefr = [&](std::vector<WsVert2>& out, float cx, float cy, float hw, float hh, float ang, DWORD col, float mu0, float mv0, float mu1, float mv1, float K) {   // refractive drop: scene sampled inverted and magnified
         float px[4], py[4], ox[4], oy[4], oz[4]; corners(cx, cy, hw, hh, ang, px, py);
         for (int i = 0; i < 4; ++i) if (!xf(px[i], py[i], ox[i], oy[i], oz[i])) return;
         const float mx = (ox[0] + ox[1] + ox[2] + ox[3]) * 0.25f, my = (oy[0] + oy[1] + oy[2] + oy[3]) * 0.25f;
+        // A drop is a lens that looks UP: over the dark road a small drop shows the bright sky, so it is a soft pale disc, over the sky it is hardly there
+        // (this is what real rain looks like). Bigger drops see more of what is in front of them.
+        const float rr = std::max(hw, hh) / 1.08f, lookUp = kLensLookUp * (0.35f + 0.65f * my / H) * (1.f - 0.75f * wsSmooth(6.f, 22.f, rr));
         WsVert2 q[4];
         for (int i = 0; i < 4; ++i)
             q[i] = { (float)vp.X + ox[i] - 0.5f, (float)vp.Y + oy[i] - 0.5f, useZ ? oz[i] : 0.f, 1.f, col,
-                     (mx + (mx - ox[i]) * K) / W, (my + (my - oy[i]) * K) / H, mu0 + (mu1 - mu0) * uq[i], mv0 + (mv1 - mv0) * vq[i] };
+                     (mx + (mx - ox[i]) * K) / W, std::max(0.f, (my + (my - oy[i]) * K) / H - lookUp), mu0 + (mu1 - mu0) * uq[i], mv0 + (mv1 - mv0) * vq[i] };
         out.push_back(q[0]); out.push_back(q[1]); out.push_back(q[2]); out.push_back(q[0]); out.push_back(q[2]); out.push_back(q[3]);
     };
     auto emitFrost = [&](std::vector<WsVert2>& out, float cx, float cy, float hw, float hh, float ang, DWORD col, float mu0, float mv0, float mu1, float mv1) {   // blurred view, masked by a texture
@@ -196,7 +200,7 @@ bool wsDraw(IDirect3DDevice9* d) {
             const float rh = std::min(rpx, 0.013f * H * std::max(0.5f, g_cfg.wsDropSize)), hw = rh * sc * 1.08f, hh = hw * stretch;
             const int cell = moving ? 1 : 0;
             if (useRefr && rpx >= g_cfg.wsRefractMinPx) {
-                emitRefr(g_wsVRefr, dr.x * W, dr.y * H, hw, hh, ang, rgba(0.95f, 0.97f, 0.98f, op * lf), cell * 0.5f, 0.f, cell * 0.5f + 0.5f, 1.f, refK);
+                emitRefr(g_wsVRefr, dr.x * W, dr.y * H, hw, hh, ang, rgba(1.0f, 1.0f, 1.0f, op * lf * 0.85f), cell * 0.5f, 0.f, cell * 0.5f + 0.5f, 1.f, refK);       // clear water does not darken what is behind it
                 quad(g_wsVShade, dr.x * W, dr.y * H, hw, hh, ang, rgba(1.f, 1.f, 1.f, op * lf), cell * 0.5f, 0.f, cell * 0.5f + 0.5f, 1.f);
             } else {
                 quad(g_wsVSprite, dr.x * W, dr.y * H, hw, hh, ang, rgba(1.f, 1.f, 1.f, op * 0.9f * lf), 0.f, 0.f, 1.f, 1.f);
@@ -211,19 +215,24 @@ bool wsDraw(IDirect3DDevice9* d) {
         WsBlade bl[2]; wsBlades(bl);
         const float thk = std::max(0.3f, g_cfg.wsWiperThick), aw = 0.0058f * H * thk, bw = 0.0070f * H * thk;
         for (int i = 0; i < 2; ++i) {
-            if (bl[i].len <= 0.f || (g_cfg.wsWiperSource && !g_wsModelBlade[i].ok)) continue;      // with WiperSource=1 nothing is drawn until the real blade pose is known (no doubled wipers)
+            if (bl[i].len <= 0.f || (g_cfg.wsWiperSource && !g_wsModelBlade[i].ok && !g_wsManualDrive)) continue;      // with WiperSource=1 nothing is drawn until the real blade pose is known (no doubled wipers), except for a stroke made by hand
             const float pxv = bl[i].px * W, pyv = bl[i].py * H, L = bl[i].len * H, a = g_wsBladeAng[i], ca = std::cos(a), sa = -std::sin(a);
             const float dir = (g_wsBladeAng[i] - g_wsBladePrev[i]) >= 0.f ? 1.f : -1.f;
             if (g_cfg.wsWiperBow && g_wsBow[i] > 0.03f) {              // the ridge of water the blade pushes ahead of it
                 const float tx = -std::sin(a) * dir, ty = -std::cos(a) * dir, off = bw * 1.15f, k = std::min(1.f, g_wsBow[i]), wd = (1.6f + 3.6f * k) * std::max(0.6f, H / 1080.f);
                 strip(g_wsVTrail, pxv + ca * L * 0.27f + tx * off, pyv + sa * L * 0.27f + ty * off, pxv + ca * L + tx * off, pyv + sa * L + ty * off, wd * 0.8f, wd, rgba(1.f, 1.f, 1.f, std::min(0.9f, 0.95f * k) * op));
             }
-            if (!g_cfg.wsWiperDraw) continue;                          // the car's own blades are drawn by the game; the rest is for the plugin's blades
-            if (g_cfg.wsWiperBlur) for (int k = 1; k >= 0; --k) {       // motion blur: a faint wedge between the blade and where it was a moment ago
-                const float g = g_wsGhost[i][k]; if (std::fabs(g - a) < 0.004f) continue;
-                const float r0 = L * 0.26f, r1 = L, cg = std::cos(g), sg = -std::sin(g);
-                const float px4[4] = {pxv + cg * r0, pxv + cg * r1, pxv + ca * r1, pxv + ca * r0}, py4[4] = {pyv + sg * r0, pyv + sg * r1, pyv + sa * r1, pyv + sa * r0};
-                emit(g_wsVWBlur, px4, py4, rgba(0.03f, 0.03f, 0.035f, (k == 0 ? 0.32f : 0.16f) * op), 0.f, 0.f, 1.f, 1.f);
+            if (!g_cfg.wsWiperDraw && !g_wsManualDrive) continue;      // the car's own blades are drawn by the game; the rest is for the plugin's blades (and for a stroke made by hand)
+            if (g_cfg.wsWiperBlur) {                                   // motion blur: a faint wedge behind the blade that fades out smoothly (slices, brightest at the blade)
+                float g = g_wsGhost[i][1]; const float span = std::max(-0.45f, std::min(0.45f, g - a)); g = a + span;     // never a huge wedge, e.g. when the wiper starts
+                if (std::fabs(span) >= 0.004f) {
+                    const int n = 8; const float r0 = L * 0.26f, r1 = L;
+                    for (int j = 0; j < n; ++j) {
+                        const float aa = a + span * (float)j / n, ab = a + span * (float)(j + 1) / n, ca0 = std::cos(aa), sa0 = -std::sin(aa), ca1 = std::cos(ab), sa1 = -std::sin(ab);
+                        const float fade = 1.f - ((float)j + 0.5f) / n, px4[4] = {pxv + ca0 * r0, pxv + ca0 * r1, pxv + ca1 * r1, pxv + ca1 * r0}, py4[4] = {pyv + sa0 * r0, pyv + sa0 * r1, pyv + sa1 * r1, pyv + sa1 * r0};
+                        emit(g_wsVWBlur, px4, py4, rgba(0.03f, 0.03f, 0.035f, 0.26f * fade * fade * op), 0.f, 0.f, 1.f, 1.f);
+                    }
+                }
             }
             const float nx = -sa * (ca > 0.f ? -1.f : 1.f), ny = ca * (ca > 0.f ? -1.f : 1.f);        // unit normal on the upper side of the blade (for the highlights)
             strip(g_wsVDbg, pxv, pyv, pxv + ca * L * 0.97f, pyv + sa * L * 0.97f, aw * 1.15f, aw * 0.80f, rgba(0.085f, 0.085f, 0.095f, 0.98f * op));                  // arm

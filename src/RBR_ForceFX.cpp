@@ -660,14 +660,25 @@ public:
     bool ConsumeReacquired() { return m_reacquired.exchange(false); }
     bool ConsumeDropRequest() { return m_drop.exchange(false); }
 
-    void ReleaseCaptured() {
+    // forget = also clear the list of device objects already looked at. A device we let go of because RBR unacquired it must be
+    // looked at again on its next call, otherwise (when RBR unacquires and re-acquires it before our worker thread notices) it would
+    // be skipped for good and the wheel would never reconnect until the next manual connect.
+    void ReleaseCaptured(bool forget = false) {
         IDirectInputDevice8A* d = m_captured.exchange(nullptr);
         if (d) d->Release();
+        if (forget) { std::lock_guard<std::mutex> lk(m_mtx); m_seen.clear(); }
     }
 
     // called from hooks (game thread)
     void OnCall(IDirectInputDevice8A* self, bool wide) {
-        if (!m_armed.load() || m_captured.load()) return;
+        if (!m_armed.load()) return;
+        IDirectInputDevice8A* cap = m_captured.load();
+        if (cap) {
+            if (self == cap) { m_capCallMs = SteadyMs(); return; }
+            // RBR may have moved on to a new device object for the same wheel while we still hold the old one (which then
+            // is never called again). If the held one has been silent for a while, let it go and pick up the live one.
+            if (SteadyMs() - m_capCallMs.load() < kStaleCaptureMs || m_drop.load()) return;
+        }
         GUID target;
         {
             std::lock_guard<std::mutex> lk(m_mtx);
@@ -678,7 +689,13 @@ public:
         GUID g;
         if (!GetInstanceGuid(self, wide, g)) return;
         if (IsEqualGUID(g, target)) {
+            if (cap) {                       // the held device went quiet: the worker thread lets it go (and forgets the seen list)
+                Logf("RBR is now using device %p; the one held before (%p) has gone quiet, so it is let go", (void*)self, (void*)cap);
+                m_drop = true;
+                return;
+            }
             self->AddRef();
+            m_capCallMs = SteadyMs();
             m_captured = self;
             Logf("Captured game's DirectInput device %p (%s)", (void*)self, wide ? "unicode" : "ansi");
         }
@@ -700,6 +717,8 @@ private:
     std::atomic<bool> m_reacquired{false};
     std::atomic<bool> m_drop{false};
     std::atomic<IDirectInputDevice8A*> m_captured{nullptr};
+    std::atomic<long long> m_capCallMs{0};     // when RBR last called the captured device
+    static constexpr long long kStaleCaptureMs = 3000;
     std::mutex m_mtx;
     GUID m_target{};
     std::vector<IDirectInputDevice8A*> m_seen;
@@ -1929,6 +1948,7 @@ private:
     static ffx::Camera*& CameraSlot() { static ffx::Camera* p = nullptr; return p; }
     static void CameraSink(const uint8_t* d, int n) { if (ffx::Camera* c = CameraSlot()) c->feed(d, n); }   // called from NGP's send, so it works without a wheel connected
     std::atomic<bool>  m_carRescan{false};
+    std::atomic<bool>  m_rearm{false};     // set at stage start: if no wheel is held yet, the worker looks at RBR's devices afresh
     std::string m_carName, m_carPreset, m_carKey;    // guarded by m_mtx (m_carKey: "name|RSFCarID|slot", for the windscreen)
     std::mutex m_mtx;
     std::string m_status;
@@ -1990,6 +2010,29 @@ private:
         m_run = true;
         m_thread = std::thread(&ForceFXPlugin::Loop, this);
         SetStatus("Waiting for RBR to start using %s...", dev.name);
+    }
+
+    // AutoConnect=1: connect to the wheel saved in ForceFX.ini. Called when the plugin loads and again at every stage start while
+    // not connected, because the wheel may not have been enumerable yet at load time. Says in the log why it did not connect.
+    void TryAutoConnect() {
+        if (!m_cfg.autoConnect || m_connectedIdx >= 0) return;
+        static int logged = 0;
+        auto why = [&](const char* fmt, const char* a) { if (logged++ < 6) Logf(fmt, a); };
+        if (m_cfg.wheel.empty()) {
+            if (m_devices.size() == 1) { m_sel = 0; Logf("AutoConnect: no wheel saved yet, using the only one found: '%s'", m_devices[0].name); Connect(); return; }
+            why("AutoConnect: no wheel is saved yet (%s), connect once from the menu", "Wheel= is empty"); return;
+        }
+        const std::string want = LowerStr(m_cfg.wheel);
+        int best = -1;
+        for (int i = 0; i < (int)m_devices.size(); ++i) {
+            const std::string n = LowerStr(m_devices[i].name);
+            if (n == want) { best = i; break; }                               // exact name first
+            if (best < 0 && n.find(want) != std::string::npos) best = i;
+        }
+        if (best < 0) { why("AutoConnect: no attached device matches '%s'", m_cfg.wheel.c_str()); return; }
+        m_sel = best;
+        Logf("AutoConnect: connecting to '%s'", m_devices[best].name);
+        Connect();
     }
 
     void Disconnect() {
@@ -2249,6 +2292,8 @@ private:
 
             int mag[S_COUNT]; float hz[S_COUNT];
             synth.Run(eff, sig, t, dt, live_gain, mag, hz);
+            if (!m_test) m_camera.tyres(synth.spinSm, synth.slideSm, synth.lockSm);      // the windscreen throws debris from the tyres that spin, slide or lock
+            else { const float none[4] = {0, 0, 0, 0}; m_camera.tyres(none, none, none); }
             if (!m_test) m_audio.wading(synth.waterImm, sig.speed * 3.6f);      // the rolling water sound of the tyres in the water
             else { const float none[4] = {0, 0, 0, 0}; m_audio.wading(none, 0.0f); }
             if (synth.waterEvents != lastWaterEvents) {          // a tyre hit (or left) standing water: tell the sound and the windscreen
@@ -2292,6 +2337,7 @@ private:
 
             // ------------------------------------------------ send to the wheel
             if (!ff.Ready()) {
+                if (GameDeviceTap::I().ConsumeDropRequest() || m_rearm.exchange(false)) GameDeviceTap::I().ReleaseCaptured(true);   // e.g. the held device went quiet before effects were made, or a stage started with no effects yet
                 if (now >= nextTry) {
                     nextTry = now + std::chrono::seconds(1);
                     IDirectInputDevice8A* d = GameDeviceTap::I().Captured();
@@ -2318,7 +2364,7 @@ private:
             } else {
                 if (GameDeviceTap::I().ConsumeDropRequest()) {
                     ff.Destroy();
-                    GameDeviceTap::I().ReleaseCaptured();
+                    GameDeviceTap::I().ReleaseCaptured(true);
                     m_ffActive = false;
                     SetStatus("RBR let go of the wheel. Waiting for it to come back...");
                     continue;
@@ -2639,17 +2685,7 @@ public:
         BuildRows();
         SetStatus("Choose your wheel with Left/Right, then press Select.");
         EnumerateDevices();
-
-        if (!m_cfg.wheel.empty()) {
-            std::string want = LowerStr(m_cfg.wheel);
-            for (int i = 0; i < (int)m_devices.size(); ++i) {
-                if (LowerStr(m_devices[i].name).find(want) != std::string::npos) {
-                    m_sel = i;
-                    if (m_cfg.autoConnect) Connect();
-                    break;
-                }
-            }
-        }
+        TryAutoConnect();
     }
 
     ~ForceFXPlugin() {
@@ -2782,13 +2818,16 @@ public:
             if (m_devices.empty()) return;
             if (dir) m_sel = (m_sel + dir + (int)m_devices.size()) % (int)m_devices.size();
             if (bSelect) {
-                if (m_connectedIdx == m_sel && m_run) m_test = !m_test;   // already connected, so Select toggles the test vibration
+                // Connected and working: Select toggles the test vibration. Connected on paper only (AutoConnect started it, but RBR's
+                // wheel was never found or was lost): Select connects again, which is what a manual connect always did.
+                if (m_connectedIdx == m_sel && m_run && m_ffActive.load()) m_test = !m_test;
                 else Connect();
             }
         } else if (m_cursor == 1) {
             if (bSelect || dir) {
-                if (m_connectedIdx >= 0 && m_run) m_test = !m_test;
-                else SetStatus("Connect to your wheel first (press Select on the Wheel row).");
+                if (m_connectedIdx >= 0 && m_run && m_ffActive.load()) m_test = !m_test;
+                else SetStatus(m_connectedIdx >= 0 ? "Not active yet: RBR hasn't started using the wheel. Press Select on the Wheel row to connect again."
+                                                   : "Connect to your wheel first (press Select on the Wheel row).");
             }
         } else if (m_cursor == iView) {
             if (bSelect) m_view = 1;
@@ -2805,7 +2844,7 @@ public:
     }
 
     void TickFrontEndPage(float) override {}
-    void StageStarted(int iMap, const char* player, bool) override { m_stageReset = true; m_carRescan = true; Surf::OnStage(); m_camera.stageStarted(iMap, player, false); }
+    void StageStarted(int iMap, const char* player, bool) override { if (m_cfg.autoConnect) { if (m_connectedIdx < 0) { EnumerateDevices(); TryAutoConnect(); } else m_rearm = true; } m_stageReset = true; m_carRescan = true; Surf::OnStage(); m_camera.stageStarted(iMap, player, false); }
     void HandleResults(float, float, float fFinish, const char*) override { m_camera.stageFinished(fFinish); }
     void CheckPoint(float, int, const char*) override {}
 };

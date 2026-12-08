@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <vector>
 #include "../camera/ws_logic.hpp"
 #include "tests/mini_test.hpp"
@@ -256,6 +257,72 @@ TEST(carry_over_off_always_cleans) { CHECK(cleanReason(false, hist(), 11, "Bob",
 TEST(car_change_needs_two_known_cars) {
     CHECK(carChanged("Sunny|3|0", "Sunny|3|1")); CHECK(!carChanged("Sunny|3|0", "Sunny|3|0"));
     CHECK(!carChanged("", "Sunny|3|0")); CHECK(!carChanged("Sunny|3|0", ""));
+}
+
+// ---------------------------------------------------------------- what the tyres throw
+static Ground tyreGround(int id) { return ground(id, id, id, id); }                      // the ground under one tyre alone
+static void four(const Ground& g, Ground (&o)[4]) { for (int i = 0; i < 4; ++i) o[i] = g; }
+static float sum4(const float* v) { float t = 0; for (int i = 0; i < 4; ++i) t += v[i]; return t; }
+
+TEST(throw_nothing_when_no_tyre_slips) {
+    Ground g[4]; four(tyreGround(DirtSoftWet), g); const float z[4] = {0, 0, 0, 0};
+    const TyreThrow t = tyreThrow(g, z, z, z); CHECK(sum4(t.clod) == 0.f && sum4(t.fine) == 0.f);
+}
+TEST(wheelspin_on_loose_wet_ground_throws_plenty_even_standing_still) {
+    Ground g[4]; four(tyreGround(DirtSoftWet), g); const float spin[4] = {1, 1, 0, 0}, z[4] = {0, 0, 0, 0};     // a launch: the driven tyres spin, the car is not moving yet
+    const TyreThrow t = tyreThrow(g, spin, z, z);
+    CHECK(t.clod[0] > 1.5f && t.fine[0] > 8.f); CHECK(t.clod[2] == 0.f && t.fine[2] == 0.f);               // only the spinning tyres throw
+}
+TEST(clean_tarmac_throws_nothing_even_with_full_wheelspin) {
+    Ground g[4]; four(tyreGround(TarmacCleanDry), g); const float spin[4] = {1, 1, 1, 1}, z[4] = {0, 0, 0, 0};
+    const TyreThrow t = tyreThrow(g, spin, z, z); CHECK(sum4(t.clod) < 0.2f && sum4(t.fine) < 2.0f);
+}
+TEST(loose_ground_throws_more_than_hard_ground_at_the_same_slip) {
+    const float spin[4] = {1, 1, 1, 1}, z[4] = {0, 0, 0, 0}; Ground a[4], b[4], c[4]; four(tyreGround(GravelFineShallowDry), a); four(tyreGround(TarmacCleanDry), b); four(tyreGround(DirtSoftWet), c);
+    CHECK(sum4(tyreThrow(a, spin, z, z).fine) > 3.f * sum4(tyreThrow(b, spin, z, z).fine));
+    CHECK(sum4(tyreThrow(c, spin, z, z).clod) > sum4(tyreThrow(a, spin, z, z).clod));                      // wet throws more clods than dry
+}
+TEST(dry_gravel_still_throws_chips_not_only_dust) {
+    Ground g[4]; four(tyreGround(GravelFineShallowDry), g); const float spin[4] = {1, 1, 1, 1}, z[4] = {0, 0, 0, 0};
+    CHECK(sum4(tyreThrow(g, spin, z, z).clod) > 1.0f);
+}
+TEST(front_tyres_reach_the_glass_better_than_rear_ones) {
+    Ground g[4]; four(tyreGround(DirtSoftWet), g); const float s[4] = {1, 1, 1, 1}, z[4] = {0, 0, 0, 0}; const TyreThrow t = tyreThrow(g, s, z, z);
+    CHECK(t.clod[0] > t.clod[2] && t.fine[1] > t.fine[3] && t.clod[2] > 0.f);
+}
+TEST(each_tyre_is_judged_on_its_own_ground) {
+    Ground g[4]; g[0] = tyreGround(DirtSoftWet); g[1] = tyreGround(TarmacCleanDry); g[2] = tyreGround(DirtSoftWet); g[3] = tyreGround(TarmacCleanDry);   // left tyres on dirt, right on tarmac
+    const float s[4] = {1, 1, 1, 1}, z[4] = {0, 0, 0, 0}; const TyreThrow t = tyreThrow(g, s, z, z);
+    CHECK(t.fine[0] > 5.f * t.fine[1] && t.fine[2] > 5.f * t.fine[3]);
+}
+TEST(spin_throws_more_than_a_slide_which_throws_more_than_nothing_and_lock_throws_some) {
+    Ground g[4]; four(tyreGround(DirtSoftWet), g); const float one[4] = {1, 1, 1, 1}, z[4] = {0, 0, 0, 0};
+    const float a = sum4(tyreThrow(g, one, z, z).fine), b = sum4(tyreThrow(g, z, one, z).fine), c = sum4(tyreThrow(g, z, z, one).fine);
+    CHECK(a > b && b > 0.f && c > 0.f && a > c);
+}
+TEST(throw_grows_with_slip) {
+    Ground g[4]; four(tyreGround(DirtSoftWet), g); const float z[4] = {0, 0, 0, 0}; float prev = -1.f;
+    for (float v = 0.f; v <= 1.001f; v += 0.25f) { const float s[4] = {v, v, v, v}; const float f = sum4(tyreThrow(g, s, z, z).fine); CHECK(f >= prev); prev = f; }
+}
+TEST(throw_is_bounded_and_garbage_inputs_are_ignored) {
+    Ground g[4]; four(tyreGround(DirtSoftWet), g);
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    const float bad[4] = {nan, inf, -5.f, 99.f}, z[4] = {0, 0, 0, 0};
+    const TyreThrow t = tyreThrow(g, bad, bad, bad);
+    for (int i = 0; i < 4; ++i) { CHECK(std::isfinite(t.clod[i]) && std::isfinite(t.fine[i])); CHECK(t.clod[i] >= 0.f && t.clod[i] <= kClodPerSec * 1.6f * 1.5f + 0.01f); CHECK(t.fine[i] >= 0.f && t.fine[i] <= kFinePerSec * 1.6f + 0.01f); }
+    CHECK(t.clod[0] == 0.f && t.clod[2] == 0.f);                                                            // NaN and negative slip count as none
+    Ground broken[4]; four(tyreGround(DirtSoftWet), broken); broken[0].loose = nan; broken[1].mudMul = nan; broken[2].spray = inf;
+    const float one[4] = {1, 1, 1, 1}; const TyreThrow u = tyreThrow(broken, one, z, z);
+    for (int i = 0; i < 4; ++i) CHECK(std::isfinite(u.clod[i]) && std::isfinite(u.fine[i]));
+}
+TEST(a_tyre_with_no_ground_scan_throws_nothing) {
+    Ground g[4]; four(Ground(), g); const float one[4] = {1, 1, 1, 1}, z[4] = {0, 0, 0, 0};
+    const TyreThrow t = tyreThrow(g, one, z, z); CHECK(sum4(t.clod) == 0.f && sum4(t.fine) == 0.f);
+}
+TEST(a_launch_on_gravel_puts_a_lot_on_the_glass_within_a_few_seconds) {
+    Ground g[4]; four(tyreGround(GravelCoarseDeeperWet), g); const float spin[4] = {0.9f, 0.9f, 0, 0}, z[4] = {0, 0, 0, 0};   // FWD launch
+    const TyreThrow t = tyreThrow(g, spin, z, z); const float clods = 3.f * (t.clod[0] + t.clod[1]), fine = 3.f * (t.fine[0] + t.fine[1]);
+    CHECK(clods > 6.f && fine > 50.f);
 }
 
 int main() { return mini::RunAll(); }

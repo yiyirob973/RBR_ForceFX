@@ -1,10 +1,12 @@
 // Artwork of the water drops in Windscreen, without Windows or Direct3D so it can be rendered and looked at offline (tests/ws_art_test.cpp).
 //
-// What a real drop on a car windscreen looks like (and what the first version got wrong):
-//  * Standing drops are nearly round and small, a bit flatter at the bottom. Big flat grey pools and oval "pebbles" do not occur on a moving car.
-//  * The inside is the world seen upside down and magnified. It is NOT darker or greyer than the world around it, if anything slightly brighter.
-//  * The edge is a thin, soft dark line on the upper side (where the glass is seen through the thick part) and a thin bright line on the lower
-//    side (sky refracted in). There is no heavy outline.
+// What a real drop on a car windscreen looks like (from video of light rain on a moving car; the first two versions looked like soap bubbles):
+//  * A standing bead is a small dome, wider than tall, with a flat bottom. Not a round ball.
+//  * The one hard feature is a thin dark crescent along its UPPER edge. The lower edge is only faintly lighter. There is no bright ring and no
+//    big highlight dot: against the bright sky a bead is almost invisible apart from the crescent.
+//  * The inside is the world seen upside down, and a drop looks UP into the sky: over the dark road it is a soft pale disc, over the sky it is
+//    barely there. That comes from the refraction (see the draw code); the art only adds the edge.
+//  * Tiny droplets are faint grey specks with a lighter centre, not sparkles.
 //  * A drop that runs is a little longer than wide and rounded at both ends. It leaves a thin clear track; it does not carry a tail with it.
 #pragma once
 #include <algorithm>
@@ -27,9 +29,9 @@ inline void over(Px& p, float r, float g, float b, float a) {
 inline void scale(Px& p, float s) { p.a *= s; for (int i = 0; i < 3; ++i) p.c[i] *= s; }
 
 // ---- height fields on a unit cell (u right, v down). Cell 0: a standing drop, cell 1: a drop that is running (head at the bottom).
-inline float heightStanding(float u, float v) {                         // a round bead, a little flatter at the bottom edge
-    const float dx = u - 0.5f, dy = v - 0.5f, k = dy > 0.f ? 1.08f : 1.f;
-    const float d = std::sqrt(dx * dx + dy * dy * k * k) / 0.44f;
+inline float heightStanding(float u, float v) {                         // a dome: wide, tall above its middle, flat below
+    const float dx = (u - 0.5f) / 0.47f, dy = v - 0.57f, ry = dy > 0.f ? 0.27f : 0.40f;
+    const float d = std::sqrt(dx * dx + (dy / ry) * (dy / ry));
     return d < 1.f ? std::sqrt(1.f - d * d) : 0.f;
 }
 inline float heightRunning(float u, float v) {                          // egg: round at both ends, fuller at the bottom, about 1.5 times as long as wide
@@ -44,9 +46,9 @@ inline float heightRunning(float u, float v) {                          // egg: 
 inline float height(int cell, float u, float v) { return cell == 0 ? heightStanding(u, v) : heightRunning(u, v); }
 
 // ---- refraction mask (alpha of the lens)
-inline float mask(int cell, float u, float v) { return smooth(0.f, 0.14f, height(cell, u, v)) * 0.97f; }
+inline float mask(int cell, float u, float v) { return smooth(0.f, 0.20f, height(cell, u, v)) * 0.96f; }
 
-// ---- shading laid over the refracted view: no body colour, only a soft edge and a small highlight
+// ---- shading laid over the refracted view: the dark crescent on top, a faint light lower edge, nothing else
 inline void shade(int cell, float u, float v, Px& p) {
     const float h = height(cell, u, v); if (h <= 0.f) return;
     const float e = 1.f / 64.f, S = 0.30f / (2.f * e);
@@ -54,34 +56,29 @@ inline void shade(int cell, float u, float v, Px& p) {
     float nx = -hx * S, ny = -hy * S, nz = 1.f; const float nl = std::sqrt(nx * nx + ny * ny + nz * nz); nx /= nl; ny /= nl; nz /= nl;
     const float rim = 1.f - nz;                                          // 0 in the middle, towards 1 at the edge
     const float up = std::max(0.f, -ny), down = std::max(0.f, ny);        // which side of the drop this part of the edge faces (v grows downwards)
-    // thin soft dark line on the upper edge, only there
-    over(p, 0.04f, 0.05f, 0.06f, std::pow(rim, 2.2f) * up * 0.50f);
-    // bright refracted sky on the lower edge
-    over(p, 0.95f, 0.97f, 1.00f, std::pow(rim, 1.6f) * down * 0.40f);
-    // a faint lift in the middle so the drop reads as clear water, not as a hole
-    over(p, 0.90f, 0.95f, 1.00f, (1.f - rim) * 0.035f);
-    // small specular dot, upper left
-    const float sx = u - 0.40f, sy = v - 0.36f;
-    over(p, 1.f, 1.f, 1.f, std::exp(-(sx * sx + sy * sy) / 0.0045f) * 0.75f * smooth(0.f, 0.25f, h));
-    scale(p, smooth(0.f, 0.10f, h));
+    const float band = smooth(0.f, 0.05f, h) * (1.f - smooth(0.06f, 0.42f, h));                // a thin band right at the edge
+    over(p, 0.05f, 0.06f, 0.07f, band * smooth(0.10f, 0.75f, up) * 0.85f);                      // the dark crescent, on the upper edge only
+    over(p, 0.94f, 0.96f, 1.00f, std::pow(rim, 2.0f) * down * 0.14f);                          // the lower edge, only a little lighter
+    over(p, 0.93f, 0.96f, 1.00f, (1.f - rim) * 0.04f);                                         // clear water, not a hole
+    over(p, 0.97f, 0.98f, 1.00f, smooth(0.35f, 0.85f, v) * (1.f - rim) * 0.06f * smooth(0.f, 0.3f, h));   // the belly catches a little more sky
+    scale(p, smooth(0.f, 0.07f, h));
 }
 
 // ---- small drops that are drawn as plain sprites (too small to refract)
-inline void sprite(float u, float v, Px& p) {                           // u, v in -1 .. 1
-    const float dd = std::sqrt(u * u + v * v);
-    if (dd >= 1.f) return;
-    over(p, 0.85f, 0.90f, 0.96f, 0.10f);
-    over(p, 0.05f, 0.07f, 0.09f, smooth(0.60f, 0.98f, dd) * std::max(0.f, -v + 0.2f) * 0.32f);
-    over(p, 0.95f, 0.97f, 1.f, smooth(0.55f, 0.95f, dd) * std::max(0.f, v) * 0.30f);
-    const float hx = u + 0.34f, hy = v + 0.38f;
-    over(p, 1.f, 1.f, 1.f, smooth(0.26f, 0.04f, std::sqrt(hx * hx + hy * hy)) * 0.85f);
-    scale(p, smooth(1.0f, 0.86f, dd));
+inline void sprite(float u, float v, Px& p) {                           // u, v in -1 .. 1: the same dome as a plain sprite
+    const float uu = u * 0.5f + 0.5f, vv = v * 0.5f + 0.5f;                // to the unit cell of the lens art
+    const float h = heightStanding(uu, vv); if (h <= 0.f) return;
+    const float dx = (uu - 0.5f) / 0.47f, dy = vv - 0.57f, ry = dy > 0.f ? 0.27f : 0.40f, d = std::sqrt(dx * dx + (dy / ry) * (dy / ry));
+    over(p, 0.88f, 0.92f, 0.97f, 0.09f);                                  // faint body
+    over(p, 0.95f, 0.97f, 1.00f, smooth(0.55f, 0.95f, d) * std::max(0.f, dy) * 0.5f * 0.20f);   // a little light along the lower edge
+    over(p, 0.05f, 0.06f, 0.07f, smooth(0.60f, 0.90f, d) * smooth(0.10f, 0.75f, std::max(0.f, -dy / 0.40f)) * 0.70f);   // the dark crescent on top
+    scale(p, smooth(1.0f, 0.90f, d));
 }
-inline void micro(float u, float v, Px& p) {                            // tiny speck: faint body, one bright point
+inline void micro(float u, float v, Px& p) {                            // tiny droplet: a faint grey speck with a lighter centre
     const float d = std::sqrt(u * u + v * v); if (d >= 1.f) return;
-    over(p, 0.20f, 0.24f, 0.28f, smooth(1.0f, 0.5f, d) * 0.22f);
-    const float sx = u + 0.28f, sy = v + 0.32f;
-    over(p, 1.f, 1.f, 1.f, std::exp(-(sx * sx + sy * sy) / 0.07f) * 0.85f);
+    over(p, 0.28f, 0.31f, 0.35f, smooth(1.0f, 0.30f, d) * 0.38f * (0.50f + 0.50f * std::max(0.f, -v)));
+    const float sx = u - 0.05f, sy = v - 0.20f;
+    over(p, 0.97f, 0.98f, 1.f, std::exp(-(sx * sx + sy * sy) / 0.10f) * 0.30f);
 }
 
 }  // namespace art
