@@ -25,7 +25,7 @@ ForceFX is a plugin for Richard Burns Rally that adds configurable force feedbac
 1. Download the latest `ForceFX-<version>.zip` from [Releases](https://github.com/yiyirob973/RBR_ForceFX/releases).
 2. Extract its contents into RBR's `Plugins` folder. Keep the DLL and configuration files together.
 3. Enable NGP UDP telemetry.
-4. Launch RBR, open **Plugins > ForceFX**, select your wheel and connect. The wheel is remembered and connects automatically on startup (`AutoConnect=1` in `ForceFX.ini`; set it to 0 to connect by hand). If it ever shows as connected but nothing happens, press Select on the Wheel row again; `ForceFX.log` lines starting `AutoConnect:` say what it tried.
+4. Launch RBR, open **Plugins > ForceFX**, select your wheel and connect. To connect automatically on startup, set `AutoConnect=1` in `ForceFX.ini`.
 
 ## Configuration
 
@@ -39,7 +39,7 @@ If the output feels too strong, reduce **Total output** in the menu or lower `To
 
 **Camera movement** is off by default. Enable it in the menu or set `EnableCamera=1` in `ForceFX.ini`.
 
-**Windscreen effects** are experimental and off by default. Enable them in the menu or set `EnableWindscreen=1`. They may affect performance or stability. You can wipe the screen by hand with **Ctrl+F6** (`WiperKey`): tap for one stroke, tap again while it moves to keep wiping, tap once more to stop. The car's own wipers take over when they start moving.
+**Windscreen effects** are experimental and off by default. Enable them in the menu or set `EnableWindscreen=1`. They may affect performance or stability.
 
 ## Troubleshooting
 
@@ -55,4 +55,4 @@ Build the 32-bit Windows DLL with MSVC. From an x86 Visual Studio command prompt
 
 ## Credits
 
-The project includes plugin interface headers from the RBR SDK and [MinHook](https://github.com/TsudaKageyu/minhook) (BSD 2-Clause). The MinHook license is in `MinHook-LICENSE.txt` in the release zip (and in `thirdparty/` in the source).
+The project includes plugin interface headers from the RBR SDK and [MinHook](https://github.com/TsudaKageyu/minhook) (BSD 2-Clause). See `thirdparty/` for license details.
