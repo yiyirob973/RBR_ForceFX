@@ -412,4 +412,45 @@ TEST(the_wipe_counts_what_it_pushed_and_what_it_only_smeared) {
     g.wipe(kSweep); CHECK(g.pushedN + g.smearedN >= 10);
 }
 
+
+// ---- build-up: what the wipers do not reach stays and piles up
+static void Drive(Glass& g, float seconds, bool mud, bool wipe) {
+    wsr::Blade bl; bl.px = 0.30f; bl.py = 1.0f; bl.len = 0.70f; bl.a0 = 0.087f; bl.a1 = 1.75f; bl.inner = 0.25f;
+    wsr::Seg prev = wsr::bladeSeg(bl, 0, g.aspect); Env e; e.speedKmh = 100.f; float acc = 0.f;
+    for (int f = 0; f < (int)(seconds * 60.f); ++f) {
+        const float t = (float)f / 60.f; acc += (mud ? 12.f : 0.f) / 60.f;
+        while (acc >= 1.f) { acc -= 1.f; g.landDirt(g.rng.range(0.05f, 0.95f), g.rng.range(0.1f, 0.9f), g.rng.range(0.006f, 0.02f), 0.f, 0.5f, 0.8f); }
+        if (wipe) { float ph = std::fmod(t, 1.4f) / 1.4f; ph = ph < 0.5f ? ph * 2.f : 2.f - ph * 2.f; const wsr::Seg cur = wsr::bladeSeg(bl, ph, g.aspect); g.wipe(Sweep{prev, cur}); prev = cur; }
+        g.step(1.f / 60.f, e);
+    }
+}
+static double DirtWhere(const Glass& g, bool swept) {
+    double v = 0; const float cw = g.aspect / (float)kGX, ch = 1.f / (float)kGY;
+    for (int j = 0; j < kGY; ++j) for (int i = 0; i < kGX; ++i) if ((g.swept[j * kGX + i] != 0) == swept) v += g.dirt[j * kGX + i];
+    for (const Body& b : g.bodies) { const int i = std::min(kGX - 1, (int)(b.x * kGX)), j = std::min(kGY - 1, (int)(b.y * kGY)); if ((g.swept[j * kGX + i] != 0) == swept) v += b.d / (cw * ch * kDirtT); }
+    return v;
+}
+TEST(dirt_does_not_fade_by_itself_on_dry_glass) {
+    Glass g = dry(); g.rng.s = 3u; Drive(g, 30.f, true, false); const double d0 = g.dirtVolume();
+    Drive(g, 300.f, false, false);                                                              // five minutes of nothing landing: dry, no wipers, no rain
+    CHECK(g.dirtVolume() > d0 * 0.99);
+}
+TEST(mud_builds_up_where_the_wipers_never_reach_and_the_wiped_arc_stays_cleaner) {
+    Glass g = dry(); g.rng.s = 4u; Drive(g, 20.f, false, true);                                  // run the blades once so the glass knows where they go
+    Drive(g, 150.f, true, true);
+    const double out = DirtWhere(g, false), in = DirtWhere(g, true); int outCells = 0, inCells = 0;
+    for (int k = 0; k < kGX * kGY; ++k) (g.swept[k] ? inCells : outCells) += 1;
+    CHECK(outCells > 0 && inCells > 0);
+    CHECK(out / outCells > 3.0 * (in / inCells));                                                // far more dirt per cell outside the arc than inside it
+    CHECK(out / outCells > 0.25);                                                                // and it is a real covering, not a few specks
+}
+TEST(the_dirt_body_budget_holds_and_the_rest_stays_in_the_haze) {
+    Glass g = dry(); g.cfg.maxDirtBodies = 100; Env e;
+    for (int k = 0; k < kGX * kGY; ++k) g.dirt[k] = 3.0f;                                       // every cell far over full
+    const double d0 = g.dirtVolume(); g.step(1.f / 60.f, e);
+    int n = 0; for (const Body& b : g.bodies) if (b.d >= 0.4f * b.vol()) ++n;
+    CHECK(n == 100);                                                                             // no more clods than the budget
+    CHECK(rel(g.dirtVolume(), d0, 1e-3));                                                        // and nothing is lost: the rest stays in the cells
+}
+
 int main() { return mini::RunAll(); }

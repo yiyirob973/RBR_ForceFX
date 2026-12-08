@@ -89,8 +89,15 @@ bool wsDraw(IDirect3DDevice9* d) {
     const float filmMax = wsGridMax(g_wsFilm), dirtMax = wsGridMax(g_wsDirt);
     bool anyFrost = false; for (const WsMud& m : g_wsMud) if (m.age >= 0.f && !wsIsSprayV(m.variant) && m.r * H > 9.f) { anyFrost = true; break; }
     const bool veilWanted = !g_wsVeilFailed && ((g_cfg.wsVeil > 0.001f && filmMax > 0.01f) || (g_cfg.wsDirt > 0.001f && (dirtMax > 0.01f || anyFrost)));
-    const bool needScene = (g_cfg.wsRefraction && !g_wsRefrFailed && anyRefr) || veilWanted;
-    const bool sceneOK = needScene && wsCopyScene(d, vp, veilWanted);
+    const bool refrNeed = g_cfg.wsRefraction && !g_wsRefrFailed && anyRefr;
+    const bool needScene = refrNeed || veilWanted;
+    // The refractive drops need this frame's picture. The dirt/film veil is a heavily blurred copy, so when it is all that is needed (a dirty glass on a dry stage,
+    // for the rest of the stage now that dirt stays) the copy and its blur are redone only every few frames and the last one is reused: that is a full-size resolve
+    // of the back buffer when it is multisampled, the dearest thing the windscreen does each frame.
+    static int veilSkip = 0; bool doCopy = refrNeed;
+    if (!doCopy && veilWanted) doCopy = !(g_wsSceneTex && g_wsBlurTex[1]) || (++veilSkip >= std::max(1, g_cfg.wsVeilEvery));
+    if (doCopy) veilSkip = 0;
+    const bool sceneOK = needScene && (doCopy ? wsCopyScene(d, vp, veilWanted) : (g_wsSceneTex && g_wsBlurTex[1]));
     const bool useRefr = sceneOK && g_cfg.wsRefraction && anyRefr;
     const bool useVeil = sceneOK && veilWanted && g_wsBlurTex[1] && !g_wsVeilFailed;
     g_wsRefrUsed = useRefr; g_wsVeilUsed = useVeil;

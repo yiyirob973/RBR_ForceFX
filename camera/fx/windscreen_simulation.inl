@@ -3,13 +3,13 @@
 // ---- what lands on the glass goes into the one glass layer (ws_glass.hpp); the drop and mud lists the renderer draws are rebuilt from it every frame ----
 // How many of each kind are on the glass now: the caps in the ini (Drops, Micro, SnowMax, Mud) bound what is drawn, as they always did. Counted once a frame and
 // kept up to date as things land. What would go over a cap is not lost: it wets or dirties the glass as film or haze instead.
-struct WsCounts { int water = 0, micro = 0, snow = 0, dirt = 0; } g_wsCnt;
+struct WsCounts { int water = 0, micro = 0, snow = 0, dirt = 0, speckle = 0; } g_wsCnt;
 void wsCountBodies() {
     g_wsCnt = WsCounts();
     const float mv = g_wsGlass.cfg.rMicro * g_wsGlass.cfg.rMicro * g_wsGlass.cfg.rMicro;      // volume of the biggest tiny droplet
     for (const wsg::Body& b : g_wsGlass.bodies) {
         const float v = b.vol(); if (!(v > 0.f)) continue;
-        if (b.d >= 0.4f * v) ++g_wsCnt.dirt; else if (b.s >= 0.4f * v) ++g_wsCnt.snow; else if (v < mv) ++g_wsCnt.micro; else ++g_wsCnt.water;
+        if (b.d >= 0.4f * v) { if (b.r() < wsg::kSpeckleR) ++g_wsCnt.speckle; else ++g_wsCnt.dirt; } else if (b.s >= 0.4f * v) ++g_wsCnt.snow; else if (v < mv) ++g_wsCnt.micro; else ++g_wsCnt.water;
     }
 }
 void wsAddWater(float x, float y, float r, float, int cap) {
@@ -42,7 +42,14 @@ void wsMudLand(const WsFly& f) {                                       // a clod
     if (g_cfg.wsGround) g_wsDirtCol = wsl::mixRgb(g_wsDirtCol, wsl::tintColour(f.tint, wsMudRgb()), f.kind == 3 ? 0.04f : 0.12f);
     const float v = f.r * f.r * f.r;
     const float wet = clamp01(0.2f + 0.6f * g_wsRainEff + (g_wsSnowEff > 0.01f ? 0.3f : 0.f) + (g_wsGround.ok ? 0.4f * g_wsGround.mudMul : 0.f));      // how wet the dirt is
-    if (f.kind == 3) { g_wsGlass.landMist(f.x1, f.y1, v * 0.6f, v * 0.4f, (float)f.tint); return; }                                                    // fine dirty spray: wets and hazes the glass
+    if (f.kind == 3) {                                                 // fine dirty spray: wets and hazes the glass, and leaves the speckle that builds up where the wipers never reach
+        g_wsGlass.landMist(f.x1, f.y1, v * 0.6f, v * 0.4f, (float)f.tint);
+        if (g_wsCnt.speckle < g_cfg.wsSpeckle) {
+            const float sr = std::min(f.r * 0.55f, wsg::kSpeckleR * 0.95f);
+            g_wsGlass.landDirt(f.x1, f.y1, sr, (float)f.tint, std::min(wet, 0.5f), 0.3f + 0.7f * g_wsSpdN, (int)kMudSpeckle); ++g_wsCnt.speckle;
+        }
+        return;
+    }                                                    // fine dirty spray: wets and hazes the glass
     if (g_wsCnt.dirt >= g_cfg.wsMud) { g_wsGlass.addDirtVolume(f.x1, f.y1, v * 0.8f, (float)f.tint, 3.f); return; }                  // as many clods as the Mud setting allows: more dirt smears into the haze
     g_wsGlass.landDirt(f.x1, f.y1, f.r, (float)f.tint, wet, 0.3f + 0.7f * g_wsSpdN, f.variant); ++g_wsCnt.dirt;      // f.variant: the picture it was thrown as (clod, clump) is kept on the glass
 }
@@ -112,7 +119,8 @@ void wsSync() {                                                        // match 
     }
     if (!wantD) { g_wsGlass.clearWater(); g_wsDrops.clear(); g_wsTrails.clear(); }
     if (!wantM) { g_wsGlass.clearDirt(); g_wsMud.clear(); }
-    g_wsGlass.cfg.maxBodies = std::max(300, std::min(6000, g_cfg.wsDrops + g_cfg.wsSnowMax + g_cfg.wsMud + g_cfg.wsMicro + 300));      // the caps added up, with room for rivulets
+    g_wsGlass.cfg.maxBodies = std::max(300, std::min(6000, g_cfg.wsDrops + g_cfg.wsSnowMax + g_cfg.wsMud + g_cfg.wsSpeckle + g_cfg.wsMicro + 300));      // the caps added up, with room for rivulets
+    g_wsGlass.cfg.maxDirtBodies = std::max(200, g_cfg.wsMud + g_cfg.wsSpeckle + 200);
     g_wsGlass.cfg.grimeLife = g_cfg.wsGrimeLife; g_wsGlass.cfg.snowMelt = g_cfg.wsSnowMelt;
     g_wsGlass.cfg.filmDry = g_cfg.wsFilmDecay;
 }
@@ -125,6 +133,24 @@ void wsBlades(WsBlade (&b)[2]) {
     b[1] = {g_cfg.wsW2X, g_cfg.wsW2Y, g_cfg.wsW2Len, g_cfg.wsW2A0, g_cfg.wsW2A1};
     for (int i = 0; i < 2; ++i)                                        // WiperSource=1 and the hunter has found the real blade: its pose replaces the ini geometry
         if (g_cfg.wsWiperSource && g_wsModelBlade[i].ok) { b[i].px = g_wsModelBlade[i].px; b[i].py = g_wsModelBlade[i].py; b[i].len = g_wsModelBlade[i].len; }
+}
+// ---- the learned blade animation: kept per car in ForceFXWipers.dat next to the plugin ----
+std::string wsPoseFile() { return g_dir + "ForceFXWipers.dat"; }
+std::string wsPoseRead() { std::string t; if (FILE* f = fopen(wsPoseFile().c_str(), "rb")) { char b[4096]; size_t n; while ((n = fread(b, 1, sizeof(b), f)) > 0) t.append(b, n); fclose(f); } return t; }
+void wsPoseLoadFor(const std::string& car) {                           // a different car: forget the old tables, take this car's from the file if it has been learned before
+    const std::string text = wsPoseRead();
+    for (int i = 0; i < 2; ++i) {
+        g_wsPose[i].reset(); g_wsPoseSaved[i] = g_wsPoseNoted[i] = false; g_wsPoseFrames[i] = g_wsPoseMeshFrames[i] = 0;
+        const int n = g_cfg.wsWiperPose ? g_wsPose[i].load(text, car, i) : 0;
+        if (n > 0 && g_wsPose[i].ready()) { g_wsPoseSaved[i] = true; Note("WiperPose: blade %d: the stroke of this car's wiper was learned before (%d points), the glass is wiped along it from the start", i + 1, n); }
+    }
+    g_wsPoseCar = car;
+}
+void wsPoseSaveFor(int i) {
+    if (g_wsPoseCar.empty()) return;
+    std::string text = wsr::PoseTable::without(wsPoseRead(), g_wsPoseCar + "") ;      // (removes both blades; the other one is written back below)
+    for (int b = 0; b < 2; ++b) if (g_wsPose[b].ready() || b == i) text += g_wsPose[b].save(g_wsPoseCar, b);
+    if (FILE* f = fopen(wsPoseFile().c_str(), "wb")) { fwrite(text.data(), 1, text.size(), f); fclose(f); g_wsPoseSaved[i] = true; Note("WiperPose: blade %d: the stroke of the real wiper is learned and kept for this car", i + 1); }
 }
 void wsWiperUpdate() {
     WsBlade bl[2]; wsBlades(bl);
@@ -141,13 +167,15 @@ void wsWiperUpdate() {
     const bool real = gwGet(gw);                                       // the game's own wiper object, while the hook is running: the real wipers, not a timed guess
     if (real) { wi[0] = gw[0].ok ? wsr::strokePhase(gw[0]) : 0.f; wi[1] = gw[1].ok ? wsr::strokePhase(gw[1]) : wi[0]; }
     g_wsWiperW = real ? 0.5f * (wi[0] + wi[1]) : w;
+    g_wsPhaseReal = real;                                              // the stroke phase of each blade, for learning and playing back the blade's animation
+    for (int i = 0; i < 2; ++i) { g_wsPhasePrev[i] = g_wsPhase[i]; g_wsPhase[i] = wi[i]; g_wsPhaseDir[i] = wsr::PoseTable::phaseDir(g_wsPhasePrev[i], g_wsPhase[i], g_wsPhaseDir[i]); }
     // Wiping by hand: the plugin's own blade sweeps while the car's wipers rest. If the car's wipers start moving (rain) they take over and the manual stroke ends.
     g_wsManualDrive = false;
     if (g_cfg.wsWipers && g_wsManual.active()) {
         if (g_wsWiperW > 0.02f) g_wsManual.cancel();
         else {
             const float mp = g_wsManual.phase((double)GetTickCount() / 1000.0, std::max(0.3f, g_cfg.wsWiperPeriod));
-            if (mp >= 0.f) { wi[0] = wi[1] = mp; g_wsManualDrive = true; }
+            if (mp >= 0.f) { wi[0] = wi[1] = mp; g_wsManualDrive = true; g_wsPhaseReal = false; }
         }
     }
     for (int i = 0; i < 2; ++i) {
@@ -187,9 +215,28 @@ void wsWipe(float W, float H) {
         // Where the rubber is now and where it was in the last frame, as two end points each. Whatever lies between those two positions was wiped,
         // so the real blade's length, the rake of the glass and the perspective are all already in the numbers.
         wsl::Seg cur{}, prev{}; bool have = false;
+        const bool usePose = g_cfg.wsWiperPose && g_wsPhaseReal && !g_wsManualDrive;
         if (g_cfg.wsWiperSource && g_wsModelBlade[bi].ok && !g_wsManualDrive) {
             cur = g_wsModelBlade[bi].seg; prev = g_wsSegPrev[bi]; have = g_wsSegHave[bi];
             g_wsSegPrev[bi] = cur; g_wsSegHave[bi] = true;
+            if (usePose) {                                             // the real blade is in view: learn its stroke, and check what was learned against it
+                wsr::PoseTable& pt = g_wsPose[bi]; wsr::PoseSeg pred{};
+                if (pt.ready() && pt.at(g_wsPhaseDir[bi], g_wsPhase[bi], pred)) {
+                    const float e = std::max(std::fabs(pred.ox * W - cur.ox), std::fabs(pred.oy * H - cur.oy)) / H;
+                    g_wsPoseErr[bi] += (std::min(e, 1.f) - g_wsPoseErr[bi]) * 0.02f;
+                    if (g_wsPoseErr[bi] > 0.08f && ++g_wsPoseBad[bi] > 120) { pt.reset(); g_wsPoseSaved[bi] = g_wsPoseNoted[bi] = false; g_wsPoseMeshFrames[bi] = 0; g_wsPoseBad[bi] = 0; g_wsPoseErr[bi] = 0.f; Note("WiperPose: blade %d: what was learned did not match the blade, learning again", bi + 1); }
+                    else if (g_wsPoseErr[bi] < 0.05f) g_wsPoseBad[bi] = 0;
+                }
+                pt.observe(g_wsPhaseDir[bi], g_wsPhase[bi], wsr::PoseSeg{cur.ix / W, cur.iy / H, cur.ox / W, cur.oy / H}); ++g_wsPoseMeshFrames[bi];
+                if (pt.ready() && g_wsPoseMeshFrames[bi] > 300 && !g_wsPoseSaved[bi]) wsPoseSaveFor(bi);
+            }
+        } else if (usePose && g_wsPose[bi].ready()) {                  // no blade in view: the stroke that was learned, at the game's own phase
+            wsr::PoseSeg a{}, b{};
+            if (g_wsPose[bi].at(g_wsPhaseDir[bi], g_wsPhase[bi], b) && g_wsPose[bi].at(g_wsPhaseDir[bi], g_wsPhasePrev[bi], a)) {
+                cur = wsl::Seg{b.ix * W, b.iy * H, b.ox * W, b.oy * H}; prev = wsl::Seg{a.ix * W, a.iy * H, a.ox * W, a.oy * H}; have = true; g_wsSegHave[bi] = false;
+                if (!g_wsPoseNoted[bi]) { g_wsPoseNoted[bi] = true; Note("WiperPose: blade %d is not in view, the glass is wiped along its learned stroke instead of the ini's fan", bi + 1); }
+                ++g_wsPoseFrames[bi];
+            }
         } else {                                                       // the emulated blade from the ini: a straight arm turning about its pivot
             g_wsSegHave[bi] = false;
             if (bl[bi].len <= 0.f) continue;
@@ -281,7 +328,7 @@ void wsStep(float dt, float W, float H) {
         const std::string k = g_hostCarKey();
         if (!k.empty() && k != g_wsLastCar) {
             if (wsl::carChanged(g_wsLastCar, k)) { g_wsReset = true; Logf("windscreen: a different car, glass cleaned"); }
-            g_wsLastCar = k;
+            g_wsLastCar = k; wsPoseLoadFor(k);
         }
     }
     wsGroundUpdate(dt);
@@ -392,6 +439,15 @@ void wsStep(float dt, float W, float H) {
         const WsPerf& pf = g_wsPerf;
         Logf("windscreen cpu: glass step avg %.3f ms max %.3f ms (%d frames) | whole windscreen frame incl. draw calls avg %.3f ms max %.3f ms (%d frames) | %.1f%% of a 60 Hz frame on average",
              pf.simN ? pf.simSum / pf.simN : 0.0, pf.simMax, pf.simN, pf.frameN ? pf.frameSum / pf.frameN : 0.0, pf.frameMax, pf.frameN, pf.frameN ? 100.0 * (pf.frameSum / pf.frameN) / 16.67 : 0.0);
+        static int noted = 0;                                          // the same numbers in the main ForceFX.log (it is what gets sent in), but only the first few minutes
+        if (noted < 30 && (g_wsGlass.sweeps > 0 || !g_wsGlass.bodies.empty())) {
+            ++noted;
+            Note("windscreen: blade1 %s blade2 %s | glass wiped so far top %.0f%% mid %.0f%% bottom %.0f%% | %d bodies | glass step avg %.2f max %.2f ms, whole windscreen frame avg %.2f max %.2f ms (%d frames)",
+                 g_wsModelBlade[0].ok ? "mesh" : (g_cfg.wsWiperPose && g_wsPhaseReal && g_wsPose[0].ready() ? "learned-stroke" : "emulated"),
+                 g_wsModelBlade[1].ok ? "mesh" : (g_cfg.wsWiperPose && g_wsPhaseReal && g_wsPose[1].ready() ? "learned-stroke" : (g_cfg.wsW2Len > 0.f ? "emulated" : "off")),
+                 100.f * g_wsGlass.sweptShare(0.f, 0.333f), 100.f * g_wsGlass.sweptShare(0.333f, 0.667f), 100.f * g_wsGlass.sweptShare(0.667f, 1.f), (int)g_wsGlass.bodies.size(),
+                 pf.simN ? pf.simSum / pf.simN : 0.0, pf.simMax, pf.frameN ? pf.frameSum / pf.frameN : 0.0, pf.frameMax, pf.frameN);
+        }
         g_wsPerf = WsPerf();
     }
 }

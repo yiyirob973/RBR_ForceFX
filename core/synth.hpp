@@ -174,7 +174,11 @@ struct Synth {
             Water::In wi;
             for (int w = 0; w < 4; ++w) {
                 wi.depth[w] = c.fxWater ? Water::DepthOfId(s.mat[w]) : 0.0f;
-                wi.wet[w] = (c.fxWater && s.mat[w] >= 0) ? Water::WetnessOfId(s.mat[w]) : -1.0f;   // unknown ground: nothing learned, a ford stays a ford
+                // A material the game's table does not list (ids like 131 and 139 flicker in between on wet gravel stages) says nothing about wetness: reading it as
+                // dry made every return to the wet gravel look like driving into a ford, and a full-strength splash on the wheel and the glass every second or so.
+                Road::Ground known; const int id = s.mat[w];
+                const bool listed = id >= 0 && id <= 255 && (Road::GroundOfId(id, known) || id == Water::kWaterMaterialId || Water::ExtraIds()[id]);
+                wi.wet[w] = (c.fxWater && listed) ? Water::WetnessOfId(id) : -1.0f;               // unknown ground: nothing learned, a ford stays a ford
             }
             wi.speed = s.speed; wi.maxSpeed = c.maxSpeed; wi.airborne = s.airborne;
             if (s.evtSeq != 0) { wi.landed = s.evtSeq != waterSeenEvt; wi.landSev = s.evtSev; waterSeenEvt = s.evtSeq; }   // no telemetry reads as sequence 0: not a landing

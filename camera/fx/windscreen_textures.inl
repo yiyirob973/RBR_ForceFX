@@ -71,6 +71,9 @@ void wsHuntReset();
 void wsHuntTick();
 // wipers (emulated sweep, see wsWiperUpdate)
 float g_wsBladeAng[2] = {0, 0}, g_wsBladePrev[2] = {0, 0}, g_wsWiperW = 0.f; bool g_wsBladeInit = false; DWORD g_wsWipeT0 = 0;
+// The learned animation of each blade (see ws_posetable.hpp): filled while the mesh is followed, played back when it is not (not found yet, lost, a new start).
+wsr::PoseTable g_wsPose[2]; float g_wsPhase[2] = {0, 0}, g_wsPhasePrev[2] = {0, 0}; int g_wsPhaseDir[2] = {0, 0}; bool g_wsPhaseReal = false;
+bool g_wsPoseSaved[2] = {false, false}, g_wsPoseNoted[2] = {false, false}; std::string g_wsPoseCar; long g_wsPoseFrames[2] = {0, 0}, g_wsPoseMeshFrames[2] = {0, 0}; float g_wsPoseErr[2] = {0, 0}; int g_wsPoseBad[2] = {0, 0};
 wsr::ManualWiper g_wsManual; bool g_wsManualDrive = false;   // wiping by hand (WiperKey): g_wsManualDrive = the plugin's own blade is sweeping this frame, not the car's
 
 float wsRnd() { g_wsRng ^= g_wsRng << 13; g_wsRng ^= g_wsRng >> 17; g_wsRng ^= g_wsRng << 5; return (float)(g_wsRng & 0xFFFFFF) / 16777216.0f; }

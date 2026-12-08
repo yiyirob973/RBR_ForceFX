@@ -35,6 +35,7 @@ using wsr::Sweep;
 
 constexpr int kGX = 80, kGY = 45;                 // the two grids; the renderer uses the same size
 constexpr float kFilmT = 0.0012f;                 // thickness of a full film cell (glass heights): converts film to a volume
+constexpr float kSpeckleR = 0.0045f;                  // a dirt body smaller than this is a speck of spray, counted apart from the clods
 constexpr float kDirtT = 0.0008f;                 // the same for dirt
 constexpr float kSnowToWater = 0.35f;             // snow melts to this much water by volume
 
@@ -84,9 +85,10 @@ struct Cfg {
     float snowMelt = 60.f;             // seconds for a flake to melt (slower in a cold airflow)
     float grimeLife = 300.f;           // seconds at full speed for dry dirt to flake off; <= 1 = never
     float filmResidual = 0.12f;        // share of the film that stays in place when a blade passes (the rest is carried along)
-    float dirtFade = 0.004f;           // per second: the haze fades a little by itself (a clean stretch of glass stays clean)
+    int   maxDirtBodies = 1800;        // most dirt bodies (clods and specks) the glass makes out of a full haze cell; past it the cell just holds more
+    float dirtFade = 0.f;               // per second: the haze fades a little by itself (a clean stretch of glass stays clean)
     float bladeHalf = 0.006f;          // half the thickness of the rubber (glass heights): things this close to its path are under it too
-    float rainWash = 0.03f;            // per second at full rain: how fast rain washes dirt off the glass
+    float rainWash = 0.008f;           // per second at full rain: how fast rain washes dirt off the glass
     float dirtCarry = 0.50f;           // share of the dirt haze a blade carries along (the rest is smeared where it was)
     float streakWet = 1.2f;            // dirt a dragged clod leaves in its track: share lost per glass height travelled, wet mud ...
     float streakDry = 3.4f;            // ... and dry crust (it crumbles and smears off much faster)
@@ -404,6 +406,7 @@ private:
 
     // Turn what no longer fits in a cell into bodies, so nothing is lost: film above 1 becomes runners (rivulets), dirt above 1 becomes a clod.
     void relieve() {
+        int dirtN = -1;                                                  // dirt bodies on the glass, counted the first time a cell needs a new one
         for (int j = 0; j < kGY; ++j) for (int i = 0; i < kGX; ++i) {
             float& f = film[j * kGX + i];
             if (f > 1.f) {
@@ -418,7 +421,8 @@ private:
                 const float excess = dd - 0.85f; dd = 0.85f;
                 Body b; b.x = ((float)i + rng.range(0.2f, 0.8f)) / kGX; b.y = ((float)j + rng.range(0.2f, 0.8f)) / kGY; b.d = excess * cellArea() * kDirtT; b.tint = dirtTint[j * kGX + i];
                 b.age = 1.f;
-                if ((int)bodies.size() < cfg.maxBodies) { b.rot = rng.range(0.f, 6.2832f); b.asp = rng.range(0.8f, 1.3f); b.var = (int)(rng.next() * 4.f) & 3; bodies.push_back(b); }
+                if (dirtN < 0) { dirtN = 0; for (const Body& q : bodies) if (q.d >= 0.4f * q.vol()) ++dirtN; }
+                if ((int)bodies.size() < cfg.maxBodies && dirtN < cfg.maxDirtBodies) { b.rot = rng.range(0.f, 6.2832f); b.asp = rng.range(0.8f, 1.3f); b.var = (int)(rng.next() * 4.f) & 3; bodies.push_back(b); ++dirtN; }
                 else dd += excess;                                                  // no room for another clod: the cell just holds it (it draws as fully covered)
             }
         }

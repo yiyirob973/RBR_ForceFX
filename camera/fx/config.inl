@@ -26,11 +26,11 @@ struct Cfg {
     // [Limits]
     float maxPos = 0.025f, maxAng = 3.0f, maxRoll = 3.0f;
     // [Windscreen]  proof-of-concept overlay
-    int   wsRainSource = 1, wsWetFromGame = 0, wsDrawAt = 1, wsDepthTest = 1, wsEnable = 0, wsMode = 3, wsDrops = 450, wsMud = 30, wsSignSway = 1, wsSignSurge = 1, wsToggleKey = 119,
-          wsWiperSource = 1, wsWiperAxis = 0, wsWiperAxisSign = 1, wsHideGameWipers = 0, wsWiperDraw = 0, wsMicro = 4000, wsPools = 0, wsHideGameFx = 1, wsRefraction = 1, wsSnowMax = 140, wsMudSmear = 1, wsWipers = 1, wsWiperAuto = 1, wsWiperDebug = 0, wsWiperSyncKey = 118, wsWiperKey = 117, wsFly = 1, wsWiperBow = 1, wsWiperBlur = 1, wsGround = 1, wsWiperMeasure = 1, wsCarryOver = 1;
+    int   wsRainSource = 1, wsWetFromGame = 0, wsDrawAt = 1, wsDepthTest = 1, wsEnable = 0, wsMode = 3, wsDrops = 450, wsMud = 400, wsSpeckle = 1200, wsSignSway = 1, wsSignSurge = 1, wsToggleKey = 119,
+          wsWiperSource = 1, wsWiperPose = 1, wsVeilEvery = 3, wsWiperAxis = 0, wsWiperAxisSign = 1, wsHideGameWipers = 0, wsWiperDraw = 0, wsMicro = 4000, wsPools = 0, wsHideGameFx = 1, wsRefraction = 1, wsSnowMax = 140, wsMudSmear = 1, wsWipers = 1, wsWiperAuto = 1, wsWiperDebug = 0, wsWiperSyncKey = 118, wsWiperKey = 117, wsFly = 1, wsWiperBow = 1, wsWiperBlur = 1, wsGround = 1, wsWiperMeasure = 1, wsCarryOver = 1;
     float wsRainLight = 0.45f, wsRainHeavy = 1.0f, wsMudDry = 0.15f, wsMudDamp = 0.7f, wsMudWet = 1.0f, wsSpeedRef = 120.f, wsRainLevel = 0.7f, wsRoughRef = 0.25f, wsRain = 100.f, wsMudRate = 10.f, wsTrail = 3.f, wsGlassDist = 0.9f, wsDropSize = 1.0f, wsMudSize = 1.0f, wsOpacity = 1.0f, wsWind = 1.0f, wsGravity = 1.0f,
           wsWiperLenM = 0.5f, wsMicroRate = 380.f, wsVeil = 0.7f, wsPoolMinPx = 8.f, wsRefractK = 2.0f, wsRefractMinPx = 4.0f, wsSnowLight = 0.5f, wsSnowHeavy = 1.0f, wsSnowLevel = 0.f, wsSnowRate = 18.f, wsSnowMelt = 14.f, wsSnowSize = 1.0f, wsMudSnow = 0.6f,
-          wsWiperPeriod = 1.4f, wsWiperPause = 0.f, wsGrimeLife = 300.f, wsCarryMinutes = 10.f, wsWiperInner = 0.25f,
+          wsWiperPeriod = 1.4f, wsWiperPause = 0.f, wsGrimeLife = 0.f, wsCarryMinutes = 10.f, wsWiperInner = 0.25f,
           wsDirt = 1.0f, wsGlow = 0.05f, wsFlyTime = 0.28f, wsMudR = 0.52f, wsMudG = 0.40f, wsMudB = 0.28f, wsWiperThick = 1.0f, wsFilmDecay = 0.15f, wsSpray = 1.0f,
           wsW1X = 0.30f, wsW1Y = 1.0f, wsW1Len = 0.70f, wsW1A0 = 5.f, wsW1A1 = 100.f, wsW2X = 0.60f, wsW2Y = 1.0f, wsW2Len = 0.f, wsW2A0 = 5.f, wsW2A1 = 100.f;
     // [Axes]  camera frame (from your log: forward = -Z, up = +Y, right = +X)
@@ -131,7 +131,7 @@ std::vector<Opt> optTable(Cfg& c) {
         {"Windscreen", "Rain", &c.wsRain, nullptr, 0, 100},      {"Windscreen", "MudRate", &c.wsMudRate, nullptr, 0, 60},
         {"Windscreen", "Trail", &c.wsTrail, nullptr, 0.5f, 30},
         {"Windscreen", "Drops", nullptr, &c.wsDrops, 0, 400},    {"Windscreen", "DropSize", &c.wsDropSize, nullptr, 0.2f, 4},
-        {"Windscreen", "Mud", nullptr, &c.wsMud, 0, 120},         {"Windscreen", "MudSize", &c.wsMudSize, nullptr, 0.2f, 4},
+        {"Windscreen", "Mud", nullptr, &c.wsMud, 0, 1500}, {"Windscreen", "Speckle", nullptr, &c.wsSpeckle, 0, 4000},         {"Windscreen", "MudSize", &c.wsMudSize, nullptr, 0.2f, 4},
         {"Windscreen", "Opacity", &c.wsOpacity, nullptr, 0, 1},  {"Windscreen", "Wind", &c.wsWind, nullptr, 0, 3},
         {"Windscreen", "Gravity", &c.wsGravity, nullptr, 0, 3},
         {"Windscreen", "SignSway", nullptr, &c.wsSignSway, -1, 1}, {"Windscreen", "SignSurge", nullptr, &c.wsSignSurge, -1, 1},
@@ -147,7 +147,7 @@ std::vector<Opt> optTable(Cfg& c) {
         {"Windscreen", "FilmDecay", &c.wsFilmDecay, nullptr, 0, 2}, {"Windscreen", "Spray", &c.wsSpray, nullptr, 0, 4},
         {"Windscreen", "MudR", &c.wsMudR, nullptr, 0, 1}, {"Windscreen", "MudG", &c.wsMudG, nullptr, 0, 1}, {"Windscreen", "MudB", &c.wsMudB, nullptr, 0, 1},
         {"Windscreen", "WiperThick", &c.wsWiperThick, nullptr, 0.3f, 3}, {"Windscreen", "WiperBow", nullptr, &c.wsWiperBow, 0, 1}, {"Windscreen", "WiperBlur", nullptr, &c.wsWiperBlur, 0, 1},
-        {"Windscreen", "Wipers", nullptr, &c.wsWipers, 0, 1}, {"Windscreen", "WiperSource", nullptr, &c.wsWiperSource, 0, 1},
+        {"Windscreen", "Wipers", nullptr, &c.wsWipers, 0, 1}, {"Windscreen", "WiperSource", nullptr, &c.wsWiperSource, 0, 1}, {"Windscreen", "WiperPose", nullptr, &c.wsWiperPose, 0, 1}, {"Windscreen", "VeilEvery", nullptr, &c.wsVeilEvery, 1, 10},
         {"Windscreen", "WiperAxis", nullptr, &c.wsWiperAxis, 0, 2}, {"Windscreen", "WiperAxisSign", nullptr, &c.wsWiperAxisSign, -1, 1}, {"Windscreen", "WiperLenM", &c.wsWiperLenM, nullptr, 0.1f, 2},
         {"Windscreen", "HideGameWipers", nullptr, &c.wsHideGameWipers, 0, 1}, {"Windscreen", "WiperDraw", nullptr, &c.wsWiperDraw, 0, 1}, {"Windscreen", "WiperAuto", nullptr, &c.wsWiperAuto, 0, 1}, {"Windscreen", "WiperDebug", nullptr, &c.wsWiperDebug, 0, 1},
         {"Windscreen", "Ground", nullptr, &c.wsGround, 0, 1}, {"Windscreen", "CarryOver", nullptr, &c.wsCarryOver, 0, 1}, {"Windscreen", "CarryMinutes", &c.wsCarryMinutes, nullptr, 0, 600}, {"Windscreen", "GrimeLife", &c.wsGrimeLife, nullptr, 0, 3600},

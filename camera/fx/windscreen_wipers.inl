@@ -45,6 +45,7 @@ bool wsHuntDraw(uint32_t sig) {
     g_wsDrawLock = l0 ? 0 : (l1 ? 1 : -1);
     const bool hunting = !g_wsHuntLocked;
     if (!hunting && !l0 && !l1) return false;
+    if (hunting && !l0 && !l1 && (g_wsFrameNo & 1u)) return false;     // looking for the blades: every other frame is enough (a stroke takes a second or so), and this runs for every draw call of the game
     const M4 T = m4Mul(g_wsPinv, g_lastMvp);                           // V * M: the object's placement in camera space
     float v[12]; for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) v[r * 3 + c] = T.m[r][c];
     v[9] = T.m[0][3]; v[10] = T.m[1][3]; v[11] = T.m[2][3];
@@ -80,8 +81,8 @@ void wsMeasureBlade(void* devp, int lockIdx, INT baseVtx, UINT minVtx, UINT numV
     void* ptr = nullptr; HRESULT hr = vb->Lock(off + (UINT)first * stride, numVtx * stride, &ptr, D3DLOCK_READONLY);
     if (SUCCEEDED(hr) && ptr) { m.ext = wsl::measureExtent((const uint8_t*)ptr, (int)numVtx, (int)stride); vb->Unlock(); }
     vb->Release();
-    if (m.ext.ok) Logf("WiperHunt: blade %d measured: axis %d, %.3f .. %.3f model units (%d vertices, stride %u). Rubber and direction now come from the mesh", lockIdx + 1, m.ext.axis, m.ext.lo, m.ext.hi, (int)numVtx, stride);
-    else Logf("WiperHunt: blade %d: the mesh could not be measured (lock 0x%08X, %d vertices, stride %u), using WiperAxis / WiperLenM", lockIdx + 1, (unsigned)hr, (int)numVtx, stride);
+    if (m.ext.ok) Note("WiperHunt: blade %d measured: axis %d, %.3f .. %.3f model units (%d vertices, stride %u). Rubber and direction now come from the mesh", lockIdx + 1, m.ext.axis, m.ext.lo, m.ext.hi, (int)numVtx, stride);
+    else Note("WiperHunt: blade %d: the mesh could not be measured (lock 0x%08X, %d vertices, stride %u), using WiperAxis / WiperLenM", lockIdx + 1, (unsigned)hr, (int)numVtx, stride);
 }
 
 bool wsProjectCam(float x, float y, float z, float W, float H, float& ox, float& oy) {    // camera-space point -> pixels of the base-pose frame
@@ -150,7 +151,7 @@ void wsHuntReport() {
         if (agree) {
             for (size_t i = 0; i < sel.size(); ++i) {
                 g_wsLock[i] = {true, sel[i].key, sel[i].theta, sel[i].hp}; g_wsMeas[i] = WsMeasure{}; g_wsSegHave[i] = false;
-                Logf("WiperHunt: LOCKED blade %d = mesh %08X #%d, sweep %.0f deg, stroke %.2fs, pivot %.2f,%.2f. WiperAxis=%d WiperLenM=%.2f decide the blade direction and length (WiperDebug=1 shows it)",
+                Note("WiperHunt: LOCKED blade %d = mesh %08X #%d, sweep %.0f deg, stroke %.2fs, pivot %.2f,%.2f. WiperAxis=%d WiperLenM=%.2f decide the blade direction and length (WiperDebug=1 shows it)",
                      (int)i + 1, (unsigned)(sel[i].key >> 8), (int)(sel[i].key & 255u), sel[i].theta * 57.2958f, sel[i].hp * 2.f, sel[i].px, sel[i].py, g_cfg.wsWiperAxis, g_cfg.wsWiperLenM);
             }
             g_wsHuntLocked = true;
@@ -177,7 +178,7 @@ void wsHuntTick() {                                                    // called
     if (g_wsHuntLocked || !(g_wsRainEff > 0.02f || g_wsSnowEff > 0.02f)) wetSince = 0; else if (!wetSince) wetSince = GetTickCount();
     if (wetSince && GetTickCount() - wetSince > 90000 && !warned) {
         warned = true;
-        Logf("WiperHunt: no blade has been found after about 90 s of rain or snow, so the glass is wiped along the emulated blades (W1X=%.2f W1Y=%.2f W1Len=%.2f, %.0f-%.0f deg), not the car's own. Drops outside that fan will not be cleared. WiperDebug=1 draws the blade the plugin uses", g_cfg.wsW1X, g_cfg.wsW1Y, g_cfg.wsW1Len, g_cfg.wsW1A0, g_cfg.wsW1A1);
+        Note("WiperHunt: no blade has been found after about 90 s of rain or snow, so the glass is wiped along the emulated blades (W1X=%.2f W1Y=%.2f W1Len=%.2f, %.0f-%.0f deg), not the car's own. Drops outside that fan will not be cleared. WiperDebug=1 draws the blade the plugin uses", g_cfg.wsW1X, g_cfg.wsW1Y, g_cfg.wsW1Len, g_cfg.wsW1A0, g_cfg.wsW1A1);
     }
 }
 

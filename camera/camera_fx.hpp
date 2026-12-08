@@ -60,6 +60,7 @@
 #include "ws_logic.hpp"
 #include "ws_art.hpp"
 #include "ws_wiper.hpp"                 // weather levels, the game's wiper stroke, blade geometry and what a blade sweeps
+#include "ws_posetable.hpp"             // the rubber's place at every point of the stroke, learned from the real blade (kept per car)
 #include "ws_glass.hpp"                  // the windscreen layer: water, snow and dirt on one glass
 
 namespace ffx {
